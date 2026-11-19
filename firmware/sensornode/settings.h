@@ -5,7 +5,7 @@
 #define FW_VERSION "0.1.0"
 
 // Valores por defecto — deben coincidir con la app (app/src/config.rs).
-#define DEF_DHT_PIN 2
+#define DEF_DHT_PIN 4
 #define DEF_MQ_A0_PIN 34
 #define DEF_MQ_DO_PIN 25
 #define DEF_INTERVAL_MS 5000
