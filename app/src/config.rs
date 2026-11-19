@@ -94,7 +94,6 @@ impl Config {
     }
 
     /// JSON de configuración que se envía al ESP32 por el enlace activo.
-
     pub fn to_device_payload(&self) -> String {
         serde_json::json!({
             "cmd": "config",

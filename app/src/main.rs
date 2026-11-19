@@ -192,10 +192,8 @@ impl eframe::App for App {
                 ui.separator();
                 ui.label(format!("Muestras: {}", self.readings.len()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.link.is_some() {
-                        if ui.button("Desconectar").clicked() {
-                            self.disconnect();
-                        }
+                    if self.link.is_some() && ui.button("Desconectar").clicked() {
+                        self.disconnect();
                     }
                 });
             });
