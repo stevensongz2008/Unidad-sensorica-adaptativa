@@ -46,8 +46,8 @@ El sistema separa la **configuración y transporte local** (en tu equipo) del **
 | Componente | Estado |
 | ---------- | ------ |
 | App de escritorio (Rust + egui) | ✅ v0.1 — configurar sensores, enlace serie real, registro de muestras, exportar CSV |
+| Firmware ESP32 (C++ / arduino-cli) | ✅ v0.1 compilado — muestreo DHT22 + MQ, protocolo JSON serie, configuración en NVS · **sin probar en hardware** |
 | Enlace BLE / Wi-Fi | ⬜ pendiente (v0.2) |
-| Firmware ESP32 | ⬜ pendiente |
 | Servidor Raspberry Pi (ingesta + DB) | ⬜ pendiente |
 | Dashboard web | ⬜ pendiente |
 | Cloudflare Tunnel | ⬜ pendiente |
@@ -98,3 +98,41 @@ git tag v0.1.0 && git push origin v0.1.0
 
 El workflow `.github/workflows/release.yml` compila en los tres sistemas y adjunta
 `.tar.gz` / `.zip` con su `sha256` a la release de GitHub.
+
+---
+
+## Firmware ESP32
+
+`firmware/sensornode/` — C++ con el core `esp32:esp32` 3.3.12 (arduino-cli).
+Librerías: `DHT sensor library`, `ArduinoJson` 7.
+
+| Archivo | Contenido |
+| ------- | --------- |
+| `sensornode.ino` | setup/loop, despacho de comandos |
+| `settings.h/.cpp` | configuración persistente en NVS + validación |
+| `sensors.h/.cpp` | DHT22, MQ analógico con sobremuestreo, Rs, DO |
+| `protocol.h/.cpp` | lectura no bloqueante de líneas y emisión JSON |
+
+Comportamiento:
+
+- Muestrea cada `interval_ms` (por defecto 5000, mínimo 2000) y emite una línea JSON
+  por muestra: `{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1,...}`.
+- Si el DHT22 falla envía `t`/`h` en `null` y `dht_ok:false`; nunca ceros falsos.
+- Comandos por serie: `config`, `start`, `stop`, `status`, `ping`, `defaults`, `reboot`.
+- La configuración se guarda en NVS y sobrevive al apagado; `start`/`stop` no se persiste.
+- Sin Wi-Fi ni BLE todavía: la app v0.1 también usa solo cable.
+
+```bash
+./scripts/build-firmware.sh              # compila -> dist/firmware/
+./scripts/flash-firmware.sh /dev/ttyUSB0 # compila, flashea y abre monitor serie
+```
+
+Estado de verificación: **compila** (304 KB de flash, 23 %; 22 KB de RAM, 6 %) pero
+**no se ha flasheado ni probado con sensores físicos**. El firmware no se considera
+funcional hasta verlo en hardware.
+
+Advertencias de cableado (detalle en [`docs/protocolo-serie.md`](docs/protocolo-serie.md)):
+
+- DHT22 necesita pull-up de 4.7 kΩ a 3V3.
+- Si el módulo MQ se alimenta a 5 V, **A0 debe pasar por un divisor** antes de GPIO34.
+- Los MQ requieren 24–48 h de burn-in antes de calibrar.

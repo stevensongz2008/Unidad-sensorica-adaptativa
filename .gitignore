@@ -5,3 +5,6 @@
 *.zip
 .vscode/
 .idea/
+
+# firmware
+firmware/*/build/

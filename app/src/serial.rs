@@ -191,4 +191,20 @@ mod tests {
         assert_eq!(r.t, None);
         assert_eq!(r.mq_a0, Some(900));
     }
+
+    /// Línea real del firmware (firmware/sensornode v0.1.0): nulls y campos extra.
+    #[test]
+    fn compatible_con_el_firmware() {
+        let line = r#"{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1,"mq_mv":1112,"mq_rs":18970,"dht_ok":true,"seq":42,"up":210}"#;
+        let r: Reading = serde_json::from_str(line).unwrap();
+        assert_eq!(r.t, Some(24.7));
+        assert_eq!(r.h, Some(58.2));
+        assert_eq!(r.mq_do, Some(1));
+
+        let faulty = r#"{"t":null,"h":null,"mq_a0":1380,"mq_do":1,"mq_mv":1112,"mq_rs":null,"dht_ok":false,"seq":43,"up":215}"#;
+        let r: Reading = serde_json::from_str(faulty).unwrap();
+        assert_eq!(r.t, None);
+        assert_eq!(r.h, None);
+        assert_eq!(r.mq_a0, Some(1380));
+    }
 }
