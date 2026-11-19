@@ -1,0 +1,7 @@
+/target
+/dist
+*.log
+*.tar.gz
+*.zip
+.vscode/
+.idea/

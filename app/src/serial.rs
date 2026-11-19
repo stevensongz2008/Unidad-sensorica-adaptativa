@@ -1,0 +1,167 @@
+//! Enlace serie con el ESP32: lectura de líneas JSON y envío de comandos.
+
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Lectura recibida del ESP32.
+/// Protocolo: una línea JSON por muestra, ej. {"t":25.3,"h":60.1,"mq_a0":1234,"mq_do":1}
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Reading {
+    pub t: Option<f32>,
+    pub h: Option<f32>,
+    pub mq_a0: Option<u16>,
+    pub mq_do: Option<u8>,
+}
+
+pub enum Event {
+    Opened(String),
+    Line(String),
+    Reading(Reading),
+    Closed(String),
+}
+
+enum Cmd {
+    Write(String),
+    Close,
+}
+
+pub struct SerialLink {
+    cmd_tx: Sender<Cmd>,
+    events: Receiver<Event>,
+    pub port: String,
+}
+
+impl SerialLink {
+    pub fn open(port: &str, baud: u32) -> Result<Self, String> {
+        let builder = serialport::new(port, baud).timeout(Duration::from_millis(100));
+        let reader_port = builder
+            .open()
+            .map_err(|e| format!("No se pudo abrir {port}: {e}"))?;
+        let mut write_port = reader_port
+            .try_clone()
+            .map_err(|e| format!("No se pudo clonar el puerto: {e}"))?;
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+        let (ev_tx, ev_rx) = mpsc::channel::<Event>();
+
+        let port_name = port.to_string();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(reader_port);
+            let _ = ev_tx.send(Event::Opened(port_name.clone()));
+            loop {
+                // Comandos pendientes hacia el dispositivo.
+                loop {
+                    match cmd_rx.try_recv() {
+                        Ok(Cmd::Write(line)) => {
+                            let _ = write_port.write_all(format!("{line}\n").as_bytes());
+                            let _ = write_port.flush();
+                        }
+                        Ok(Cmd::Close) => {
+                            let _ = ev_tx.send(Event::Closed("Enlace cerrado por el usuario".into()));
+                            return;
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                }
+
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = ev_tx.send(Event::Closed("El dispositivo cerró el puerto".into()));
+                        return;
+                    }
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(reading) = serde_json::from_str::<Reading>(trimmed) {
+                            let _ = ev_tx.send(Event::Reading(reading));
+                        } else {
+                            let _ = ev_tx.send(Event::Line(trimmed.to_string()));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::TimedOut => continue,
+                    Err(e) => {
+                        let _ = ev_tx.send(Event::Closed(format!("Error de lectura: {e}")));
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            cmd_tx,
+            events: ev_rx,
+            port: port.to_string(),
+        })
+    }
+
+    pub fn send(&self, line: &str) -> Result<(), String> {
+        self.cmd_tx
+            .send(Cmd::Write(line.to_string()))
+            .map_err(|_| "El enlace serie está cerrado".to_string())
+    }
+
+    /// Drena los eventos disponibles (no bloquea).
+    pub fn poll(&self) -> Vec<Event> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.events.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    pub fn close(&self) {
+        let _ = self.cmd_tx.send(Cmd::Close);
+    }
+}
+
+impl Drop for SerialLink {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(Cmd::Close);
+    }
+}
+
+/// Prueba TCP simple (sin dependencias HTTP) contra host:puerto de un servidor.
+pub fn probe_server(url: &str, timeout: Duration) -> Result<String, String> {
+    let (host, port) = parse_host_port(url)?;
+    let addr = format!("{host}:{port}");
+    let started = Instant::now();
+    match std::net::TcpStream::connect_timeout(
+        &addr.parse().map_err(|_| format!("Dirección inválida: {addr}"))?,
+        timeout,
+    ) {
+        Ok(_) => Ok(format!("OK — {} ms", started.elapsed().as_millis())),
+        Err(e) => Err(format!("Sin conexión: {e}")),
+    }
+}
+
+fn parse_host_port(url: &str) -> Result<(String, u16), String> {
+    let s = url.trim();
+    let s = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+    let s = s.split('/').next().unwrap_or(s);
+    if s.is_empty() {
+        return Err("URL vacía".into());
+    }
+    match s.rsplit_once(':') {
+        Some((host, port)) if !host.is_empty() => {
+            let port: u16 = port.parse().map_err(|_| format!("Puerto inválido: {port}"))?;
+            Ok((host.to_string(), port))
+        }
+        _ => Ok((s.to_string(), 80)),
+    }
+}
+
+pub fn available_ports() -> Vec<String> {
+    serialport::available_ports()
+        .map(|ports| ports.into_iter().map(|p| p.port_name).collect())
+        .unwrap_or_default()
+}
