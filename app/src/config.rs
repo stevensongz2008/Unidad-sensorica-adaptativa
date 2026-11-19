@@ -94,6 +94,7 @@ impl Config {
     }
 
     /// JSON de configuración que se envía al ESP32 por el enlace activo.
+
     pub fn to_device_payload(&self) -> String {
         serde_json::json!({
             "cmd": "config",
@@ -103,5 +104,35 @@ impl Config {
             "interval_ms": self.sample_interval_ms,
         })
         .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_contiene_pines_e_intervalo() {
+        let cfg = Config::default();
+        let v: serde_json::Value = serde_json::from_str(&cfg.to_device_payload()).unwrap();
+        assert_eq!(v["cmd"], "config");
+        assert_eq!(v["dht22_pin"], 2);
+        assert_eq!(v["mq_a0_pin"], 34);
+        assert_eq!(v["mq_do_pin"], 25);
+        assert_eq!(v["interval_ms"], 5000);
+    }
+
+    #[test]
+    fn serializa_y_deserializa() {
+        let mut cfg = Config::default();
+        cfg.servers.push(Server {
+            name: "pi".into(),
+            url: "http://10.0.0.2:8080".into(),
+        });
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.servers.len(), 1);
+        assert_eq!(back.servers[0].url, "http://10.0.0.2:8080");
+        assert_eq!(back.link, LinkMode::Cable);
     }
 }

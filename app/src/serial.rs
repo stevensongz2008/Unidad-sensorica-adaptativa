@@ -165,3 +165,30 @@ pub fn available_ports() -> Vec<String> {
         .map(|ports| ports.into_iter().map(|p| p.port_name).collect())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsea_urls_con_y_sin_esquema() {
+        assert_eq!(parse_host_port("http://192.168.1.50:8080").unwrap(), ("192.168.1.50".into(), 8080));
+        assert_eq!(parse_host_port("https://pi.local/").unwrap(), ("pi.local".into(), 80));
+        assert_eq!(parse_host_port("10.0.0.2:9000").unwrap(), ("10.0.0.2".into(), 9000));
+        assert!(parse_host_port("").is_err());
+    }
+
+    #[test]
+    fn lee_linea_de_muestra() {
+        let r: Reading = serde_json::from_str(r#"{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1}"#).unwrap();
+        assert_eq!(r.t, Some(24.7));
+        assert_eq!(r.mq_a0, Some(1380));
+    }
+
+    #[test]
+    fn muestra_parcial_no_falla() {
+        let r: Reading = serde_json::from_str(r#"{"mq_a0":900}"#).unwrap();
+        assert_eq!(r.t, None);
+        assert_eq!(r.mq_a0, Some(900));
+    }
+}
