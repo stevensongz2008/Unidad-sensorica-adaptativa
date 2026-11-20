@@ -49,10 +49,10 @@ El sistema separa la **configuración y transporte local** (en tu equipo) del **
 | Firmware ESP32 (C++ / arduino-cli) | ✅ v0.1 compilado — muestreo DHT22 + MQ, protocolo JSON serie, configuración en NVS · **sin probar en hardware** |
 | Enlace BLE / Wi-Fi | ⬜ pendiente (v0.2) |
 | Servidor Raspberry Pi (ingesta + DB) | ⬜ pendiente |
-| Dashboard web | ⬜ pendiente |
+| Dashboard web (frontend) | ✅ v0.1 — HTML/CSS/JS con la misma estética que la app, demo explícita y cliente API · **sin servidor todavía** |
 | Cloudflare Tunnel | ⬜ pendiente |
 
-Todo lo marcado ✅ está implementado y compila; lo marcado ⬜ no existe todavía.
+Todo lo marcado ✅ está implementado y probado en la medida indicada; lo marcado ⬜ no existe todavía.
 
 ---
 
@@ -103,6 +103,34 @@ git tag v0.1.0 && git push origin v0.1.0
 
 El workflow `.github/workflows/release.yml` compila en los tres sistemas y adjunta
 `.tar.gz` / `.zip` con su `sha256` a la release de GitHub.
+
+---
+
+## Dashboard web
+
+`web/` — frontend estático (HTML + CSS + JavaScript, sin dependencias) con la misma
+paleta, tipografía y componentes que la app de escritorio.
+
+- **Panel** — KPI de temperatura, humedad, gas y muestras; tendencia con selector de
+  métrica, anillos de estado actual y últimas muestras.
+- **Configuración**, **Enlace**, **Servidores** y **Datos** con la misma estructura
+  que la app.
+- Tema claro/oscuro persistido en `localStorage`.
+- **Demo explícita** (botón o `?demo=1`): las muestras sintéticas se marcan como DEMO
+  y nunca se mezclan con lecturas reales.
+- Cliente de la API HTTP del servidor (`/health`, `/api/readings`) con polling,
+  deduplicación y estados de error. Si no hay servidor, muestra estados vacíos.
+- Enlaces profundos: `?tab=`, `?theme=`, `?demo=1`, `?api=`, `?connect=1`.
+
+```bash
+cd web
+python3 -m http.server 8080
+# http://localhost:8080
+```
+
+El contrato de la API, CORS, los campos aceptados y el modo demo están documentados
+en [`web/README.md`](web/README.md). El servidor de ingesta en la Raspberry Pi 4
+sigue pendiente.
 
 ---
 
