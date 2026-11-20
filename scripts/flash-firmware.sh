@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 PORT="${1:-}"
-FQBN="${FQBN:-esp32:esp32:esp32}"
+FQBN="${FQBN:-esp32:esp32:esp32:PartitionScheme=huge_app}"
 
 if [ -z "$PORT" ]; then
   echo "Puertos detectados:"

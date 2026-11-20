@@ -2,21 +2,25 @@
  * SensorNode RS — firmware de la unidad sensorial (ESP32)
  *
  * Hardware:
- *   DHT22  DATA -> GPIO2   (3V3, pull-up 4.7 kΩ obligatorio)
+ *   DHT22  DATA -> GPIO4   (3V3, pull-up 4.7 kΩ obligatorio)
  *   MQ  A0      -> GPIO34  (ADC1_CH6, solo entrada)
  *   MQ  DO      -> GPIO25
  *
- * Enlace: USB serie a 115200 8N1, una línea JSON por mensaje.
- * Protocolo completo: docs/protocolo-serie.md
+ * Enlaces:
+ *   - USB serie 115200 8N1, una línea JSON por mensaje.
+ *   - Bluetooth LE (Nordic UART Service): notificaciones JSON y comandos.
+ *   - Wi-Fi STA: POST de cada muestra a {server_url}/api/readings.
  *
- * Pines configurables en caliente con {"cmd":"config",...}; se guardan en NVS.
+ * Protocolo: docs/protocolo-serie.md
  */
 
+#include <ArduinoJson.h>
+
+#include "ble.h"
+#include "net.h"
 #include "protocol.h"
 #include "sensors.h"
 #include "settings.h"
-
-#include <ArduinoJson.h>
 
 static Settings cfg;
 static uint32_t seq = 0;
@@ -49,6 +53,43 @@ static void handleConfig(JsonDocument &doc) {
   applyConfigAndReply();
 }
 
+static void handleWifi(JsonDocument &doc) {
+  Settings next = cfg;
+  if (doc["enabled"].is<bool>()) next.wifi_enabled = doc["enabled"].as<bool>();
+  if (doc["ssid"].is<const char *>()) next.wifi_ssid = doc["ssid"].as<String>();
+  if (doc["pass"].is<const char *>()) next.wifi_pass = doc["pass"].as<String>();
+  if (doc["url"].is<const char *>()) next.server_url = doc["url"].as<String>();
+
+  const char *err = settings::validate(next);
+  if (err != nullptr) {
+    protocol::sendError("wifi", err);
+    return;
+  }
+  cfg = next;
+  settings::save(cfg);
+  net::apply(cfg);
+  protocol::sendAck("wifi");
+}
+
+static void handleBle(JsonDocument &doc) {
+  Settings next = cfg;
+  if (doc["enabled"].is<bool>()) next.ble_enabled = doc["enabled"].as<bool>();
+  if (doc["name"].is<const char *>()) next.ble_name = doc["name"].as<String>();
+
+  const char *err = settings::validate(next);
+  if (err != nullptr) {
+    protocol::sendError("ble", err);
+    return;
+  }
+  cfg = next;
+  settings::save(cfg);
+  // El ack sale por serie; si el cambio reinicia BLE, el cliente BLE se
+  // desconecta (esperado). Se deja un margen para vaciar la notificación.
+  protocol::sendAck("ble");
+  delay(80);
+  ble::apply(cfg);
+}
+
 static void handleCommand(char *line) {
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, line);
@@ -65,6 +106,10 @@ static void handleCommand(char *line) {
 
   if (strcmp(cmd, "config") == 0) {
     handleConfig(doc);
+  } else if (strcmp(cmd, "wifi") == 0) {
+    handleWifi(doc);
+  } else if (strcmp(cmd, "ble") == 0) {
+    handleBle(doc);
   } else if (strcmp(cmd, "start") == 0) {
     cfg.streaming = true;
     last_sample_ms = millis();
@@ -78,7 +123,12 @@ static void handleCommand(char *line) {
     protocol::sendStatus(cfg, seq, uptimeSecs());
   } else if (strcmp(cmd, "defaults") == 0) {
     cfg = Settings();
-    applyConfigAndReply();
+    settings::save(cfg);
+    sensors::reconfigure(cfg);
+    net::apply(cfg);
+    ble::apply(cfg);
+    last_sample_ms = millis() - cfg.interval_ms;
+    protocol::sendAck("defaults");
   } else if (strcmp(cmd, "reboot") == 0) {
     protocol::sendAck("reboot");
     Serial.flush();
@@ -91,7 +141,10 @@ static void handleCommand(char *line) {
 
 static void sampleOnce() {
   SensorSample m = sensors::read(cfg);
-  protocol::sendSample(m, ++seq, uptimeSecs());
+  uint32_t s = ++seq;
+  uint32_t up = uptimeSecs();
+  protocol::sendSample(m, s, up);        // serie + BLE
+  net::enqueueSample(m, s, up, cfg);     // Wi-Fi -> API (tarea aparte)
 }
 
 void setup() {
@@ -109,6 +162,8 @@ void setup() {
   }
 
   sensors::begin(cfg);
+  ble::begin(cfg);
+  net::begin(cfg);
   protocol::sendBoot(cfg);
   last_sample_ms = millis();
 }
@@ -116,6 +171,9 @@ void setup() {
 void loop() {
   char line[protocol::LINE_MAX_BUFFER];
   while (protocol::readLine(line, sizeof(line))) {
+    handleCommand(line);
+  }
+  while (ble::readLine(line, sizeof(line))) {
     handleCommand(line);
   }
 

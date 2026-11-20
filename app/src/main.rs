@@ -1,14 +1,20 @@
+mod api;
+mod ble;
 mod charts;
 mod config;
+mod link;
 mod serial;
 mod theme;
 
+use api::ApiLink;
+use ble::BleLink;
 use charts::{ring, sparkline, trend, RingData, TrendData};
 use config::{Config, LinkMode, Server, Theme};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Pos2,
     Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
+use link::Link;
 use serial::{Event, SerialLink};
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
@@ -88,7 +94,7 @@ struct App {
     cfg: Config,
     tab: Tab,
     ports: Vec<String>,
-    link: Option<SerialLink>,
+    link: Option<Link>,
     status: String,
     log: VecDeque<String>,
     readings: VecDeque<Sample>,
@@ -142,23 +148,43 @@ impl App {
     }
 
     fn connect(&mut self) -> Result<(), String> {
-        let port = self.cfg.serial_port.clone();
-        if port.trim().is_empty() {
-            return Err("Selecciona un puerto serie".into());
-        }
         if let Some(old) = self.link.take() {
             old.close();
         }
-        let link = SerialLink::open(port.trim(), self.cfg.baud)?;
-        self.push_log(format!("Conectado a {} @ {}", link.port, self.cfg.baud));
+        self.set_status("Conectando…");
+
+        let link = match self.cfg.link {
+            LinkMode::Cable => {
+                let port = self.cfg.serial_port.trim().to_string();
+                if port.is_empty() {
+                    return Err("Selecciona un puerto serie".into());
+                }
+                let l = SerialLink::open(&port, self.cfg.baud)?;
+                self.push_log(format!("Conectado a {port} @ {}", self.cfg.baud));
+                Link::Serial(l)
+            }
+            LinkMode::Ble => {
+                let l = BleLink::open(&self.cfg.ble_name)?;
+                self.push_log(format!("Buscando BLE «{}»…", self.cfg.ble_name));
+                Link::Ble(l)
+            }
+            LinkMode::Wifi => {
+                let interval =
+                    Duration::from_millis((self.cfg.sample_interval_ms as u64).max(2000));
+                let l = ApiLink::open(&self.cfg.server_url, interval)?;
+                self.push_log(format!("Consultando la API {}", self.cfg.server_url));
+                Link::Api(l)
+            }
+        };
         self.link = Some(link);
         Ok(())
     }
 
     fn disconnect(&mut self) {
         if let Some(link) = self.link.take() {
+            let label = link.label();
             link.close();
-            self.push_log(format!("Desconectado de {}", link.port));
+            self.push_log(format!("Desconectado de {label}"));
         }
         self.set_status("Desconectado");
     }
@@ -169,14 +195,14 @@ impl App {
         let mut closed: Option<String> = None;
         for ev in events {
             match ev {
-                Event::Opened(port) => {
-                    let baud = self.cfg.baud;
-                    self.set_status(format!("Conectado — {port} @ {baud}"));
+                Event::Opened(label) => {
+                    self.set_status(format!("Conectado — {label}"));
+                    self.push_log(format!("Enlace abierto: {label}"));
                 }
                 Event::Line(l) => self.push_log(format!("< {l}")),
                 Event::Reading(r) => {
                     self.readings.push_back(Sample {
-                        ts: now_secs(),
+                        ts: r.ts.unwrap_or_else(now_secs),
                         t: r.t,
                         h: r.h,
                         mq_a0: r.mq_a0,
@@ -196,16 +222,51 @@ impl App {
         }
     }
 
+    fn send_payload(&mut self, payload: &str, shown: &str, ok: &str) {
+        match self.link.as_ref() {
+            Some(link) if link.writable() => match link.send(payload) {
+                Ok(()) => {
+                    self.push_log(format!("> {shown}"));
+                    self.notice = Some(ok.into());
+                }
+                Err(e) => self.notice = Some(format!("No se pudo enviar: {e}")),
+            },
+            Some(_) => {
+                self.notice =
+                    Some("El enlace Wi-Fi es de solo lectura: configura por Cable o BLE".into());
+            }
+            None => self.notice = Some("Conecta primero un enlace Cable o BLE".into()),
+        }
+    }
+
     fn send_config(&mut self) {
         let payload = self.cfg.to_device_payload();
-        match self.link.as_ref().map(|l| l.send(&payload)) {
-            Some(Ok(())) => {
-                self.push_log(format!("> {payload}"));
-                self.notice = Some("Configuración enviada al dispositivo".into());
-            }
-            Some(Err(e)) => self.notice = Some(format!("No se pudo enviar: {e}")),
-            None => self.notice = Some("Conecta primero un enlace serie".into()),
-        }
+        self.send_payload(&payload, &payload, "Configuración enviada al dispositivo");
+    }
+
+    fn send_wifi_config(&mut self) {
+        let payload = self.cfg.to_wifi_payload();
+        let shown = redact_wifi_pass(&payload);
+        self.send_payload(
+            &payload,
+            &shown,
+            "Configuración Wi-Fi enviada al dispositivo",
+        );
+    }
+
+    fn send_ble_config(&mut self) {
+        let payload = self.cfg.to_ble_payload();
+        self.send_payload(
+            &payload,
+            &payload,
+            "Configuración BLE enviada al dispositivo",
+        );
+    }
+
+    fn probe_api(&mut self) {
+        let url = self.cfg.server_url.clone();
+        let result = serial::probe_server(&url, Duration::from_millis(900)).unwrap_or_else(|e| e);
+        self.notice = Some(format!("API {url}: {result}"));
     }
 
     fn save_csv(&mut self) {
@@ -483,7 +544,11 @@ impl App {
                     });
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new("v0.1.0 · MIT").size(9.5).color(p.text_faint));
+                ui.label(
+                    RichText::new(concat!("v", env!("CARGO_PKG_VERSION"), " · MIT"))
+                        .size(9.5)
+                        .color(p.text_faint),
+                );
             });
     }
 }
@@ -1160,7 +1225,7 @@ impl App {
                             .color(p.text),
                     );
                     ui.label(
-                        RichText::new("La app v0.1 solo transmite por cable; BLE y Wi-Fi llegan en v0.2.")
+                        RichText::new("Tres enlaces: cable serie, Bluetooth LE y Wi-Fi (API HTTP).")
                             .size(10.5)
                             .color(p.text_muted),
                     );
@@ -1184,7 +1249,7 @@ impl App {
                             self.cfg.link == LinkMode::Ble,
                             "Bluetooth LE",
                             "GATT sobre ESP32",
-                            "v0.2",
+                            "Disponible",
                         )
                         .clicked()
                         {
@@ -1195,8 +1260,8 @@ impl App {
                             &p,
                             self.cfg.link == LinkMode::Wifi,
                             "Wi-Fi",
-                            "HTTP / MQTT",
-                            "v0.2",
+                            "HTTP al servidor",
+                            "API",
                         )
                         .clicked()
                         {
@@ -1300,17 +1365,64 @@ impl App {
                             ui.label(
                                 RichText::new("Bluetooth LE").size(14.0).strong().color(p.text),
                             );
-                            ui.add_space(6.0);
                             ui.label(
                                 RichText::new(
-                                    "Pendiente para v0.2: escaneo BLE, conexión GATT y recepción de notificaciones del ESP32. Mientras tanto usa el enlace Cable.",
+                                    "El ESP32 anuncia el servicio NUS; la app se conecta por nombre y recibe el JSON por notificaciones.",
                                 )
-                                .size(11.5)
+                                .size(10.5)
                                 .color(p.text_muted),
                             );
+                            ui.add_space(8.0);
+                            field(ui, &p, "Nombre del dispositivo", |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.cfg.ble_name)
+                                        .desired_width(220.0)
+                                        .hint_text("SensorNode-RS"),
+                                );
+                            });
+                            ui.checkbox(&mut self.cfg.ble_enabled, "Activar BLE en el ESP32");
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if theme::primary_button(ui, &p, "Guardar en el ESP32").clicked() {
+                                    self.send_ble_config();
+                                }
+                                if self.link.is_none() {
+                                    if theme::ghost_button(ui, &p, "Conectar por BLE").clicked() {
+                                        if let Err(e) = self.connect() {
+                                            self.notice = Some(e);
+                                        }
+                                    }
+                                } else if theme::ghost_button(ui, &p, "Desconectar").clicked() {
+                                    self.disconnect();
+                                }
+                                let (text, color) = if self.link.is_some() {
+                                    (self.status.clone(), p.ok)
+                                } else {
+                                    ("Desconectado".to_string(), p.text_faint)
+                                };
+                                theme::pill(ui, &p, &text, Some(color));
+                            });
+                            ui.add_space(10.0);
+                            theme::inset(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(
+                                        "El JSON se entrega troceado en notificaciones de 20 bytes y la app lo reensambla. El nombre debe coincidir con el del firmware; el sistema debe permitir el acceso al adaptador Bluetooth.",
+                                    )
+                                    .size(10.5)
+                                    .color(p.text_muted),
+                                );
+                            });
                         }
                         LinkMode::Wifi => {
                             ui.label(RichText::new("Wi-Fi").size(14.0).strong().color(p.text));
+                            ui.label(
+                                RichText::new(
+                                    "El ESP32 se conecta a la red y publica cada muestra en la API; la app lee /api/readings.",
+                                )
+                                .size(10.5)
+                                .color(p.text_muted),
+                            );
                             ui.add_space(8.0);
                             field(ui, &p, "SSID", |ui| {
                                 ui.add(
@@ -1319,14 +1431,57 @@ impl App {
                                         .hint_text("nombre de la red"),
                                 );
                             });
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(
-                                    "Pendiente para v0.2: aprovisionamiento Wi-Fi y envío HTTP/MQTT al servidor.",
-                                )
-                                .size(11.0)
-                                .color(p.text_muted),
-                            );
+                            field(ui, &p, "Contraseña", |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.cfg.wifi_pass)
+                                        .password(true)
+                                        .desired_width(220.0)
+                                        .hint_text("contraseña Wi-Fi"),
+                                );
+                            });
+                            field(ui, &p, "URL del servidor", |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.cfg.server_url)
+                                        .desired_width(300.0)
+                                        .hint_text("http://192.168.1.174:8080"),
+                                );
+                            });
+                            ui.checkbox(&mut self.cfg.wifi_enabled, "Activar Wi-Fi en el ESP32");
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if theme::primary_button(ui, &p, "Guardar en el ESP32").clicked() {
+                                    self.send_wifi_config();
+                                }
+                                if theme::ghost_button(ui, &p, "Probar alcance").clicked() {
+                                    self.probe_api();
+                                }
+                                if self.link.is_none() {
+                                    if theme::ghost_button(ui, &p, "Conectar a la API").clicked() {
+                                        if let Err(e) = self.connect() {
+                                            self.notice = Some(e);
+                                        }
+                                    }
+                                } else if theme::ghost_button(ui, &p, "Desconectar").clicked() {
+                                    self.disconnect();
+                                }
+                                let (text, color) = if self.link.is_some() {
+                                    (self.status.clone(), p.ok)
+                                } else {
+                                    ("Desconectado".to_string(), p.text_faint)
+                                };
+                                theme::pill(ui, &p, &text, Some(color));
+                            });
+                            ui.add_space(10.0);
+                            theme::inset(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(
+                                        "Guardar envía SSID, contraseña y URL al ESP32 por Cable o BLE. El enlace Wi-Fi de la app es de solo lectura; la contraseña no se escribe en el registro.",
+                                    )
+                                    .size(10.5)
+                                    .color(p.text_muted),
+                                );
+                            });
                         }
                     }
                 });
@@ -1716,6 +1871,17 @@ fn activity_buckets(timestamps: &[u64], buckets: usize) -> Vec<f32> {
 fn fmt_opt(v: Option<f32>, decimals: usize) -> String {
     v.map(|v| format!("{v:.decimals$}"))
         .unwrap_or_else(|| "—".into())
+}
+
+/// Oculta la contraseña Wi-Fi en el registro de la app.
+fn redact_wifi_pass(payload: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(mut value) => {
+            value["pass"] = serde_json::Value::String("***".into());
+            value.to_string()
+        }
+        Err(_) => "{\"cmd\":\"wifi\",\"pass\":\"***\"}".into(),
+    }
 }
 
 fn now_secs() -> u64 {

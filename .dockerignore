@@ -1,0 +1,15 @@
+.git
+.github
+target
+dist
+app
+firmware
+docs
+scripts
+sensornode-rs-*/
+*.tar.gz
+*.zip
+*.log
+__pycache__
+*.pyc
+container/data/

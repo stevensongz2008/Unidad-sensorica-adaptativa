@@ -24,6 +24,24 @@ const char *validate(const Settings &s) {
     return "rl_ohm_out_of_range";
   if (s.vcc_mv < 3000 || s.vcc_mv > 12000)
     return "vcc_mv_out_of_range";
+
+  // Wi-Fi: se puede configurar la URL sin credenciales (enabled=false), pero no
+  // activar Wi-Fi sin SSID. La contraseña puede estar vacía (red abierta).
+  if (s.wifi_ssid.length() > 32)
+    return "wifi_ssid_too_long";
+  if (s.wifi_pass.length() > 64)
+    return "wifi_pass_too_long";
+  if (s.wifi_enabled && s.wifi_ssid.length() == 0)
+    return "wifi_ssid_required";
+  if (s.server_url.length() > 120)
+    return "server_url_too_long";
+  if (s.server_url.length() > 0 && !s.server_url.startsWith("http://"))
+    return "server_url_must_be_http";
+
+  // BLE: el nombre se anuncia; debe caber en el paquete de advertising.
+  if (s.ble_name.length() == 0 || s.ble_name.length() > 20)
+    return "ble_name_invalid";
+
   return nullptr;
 }
 
@@ -37,6 +55,14 @@ bool load(Settings &s) {
     s.interval_ms = prefs.getUInt("itv", s.interval_ms);
     s.rl_ohm = prefs.getUInt("rl", s.rl_ohm);
     s.vcc_mv = prefs.getUShort("vcc", s.vcc_mv);
+
+    s.wifi_enabled = prefs.getBool("wifi_en", s.wifi_enabled);
+    s.wifi_ssid = prefs.getString("ssid", s.wifi_ssid);
+    s.wifi_pass = prefs.getString("pass", s.wifi_pass);
+    s.server_url = prefs.getString("url", s.server_url);
+
+    s.ble_enabled = prefs.getBool("ble_en", s.ble_enabled);
+    s.ble_name = prefs.getString("ble_name", s.ble_name);
   }
   prefs.end();
   return ok;
@@ -51,6 +77,15 @@ bool save(const Settings &s) {
   prefs.putUInt("itv", s.interval_ms);
   prefs.putUInt("rl", s.rl_ohm);
   prefs.putUShort("vcc", s.vcc_mv);
+
+  prefs.putBool("wifi_en", s.wifi_enabled);
+  prefs.putString("ssid", s.wifi_ssid);
+  prefs.putString("pass", s.wifi_pass);
+  prefs.putString("url", s.server_url);
+
+  prefs.putBool("ble_en", s.ble_enabled);
+  prefs.putString("ble_name", s.ble_name);
+
   prefs.end();
   return true;
 }

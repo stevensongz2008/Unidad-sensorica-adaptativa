@@ -8,3 +8,8 @@
 
 # firmware
 firmware/*/build/
+
+# Python (servidor/contenedor)
+__pycache__/
+*.pyc
+container/data/

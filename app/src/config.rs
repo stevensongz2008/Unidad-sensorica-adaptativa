@@ -29,6 +29,18 @@ impl LinkMode {
     }
 }
 
+fn default_server_url() -> String {
+    "http://192.168.1.174:8080".to_string()
+}
+
+fn default_ble_name() -> String {
+    "SensorNode-RS".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Server {
     pub name: String,
@@ -47,7 +59,20 @@ pub struct Config {
     pub link: LinkMode,
     pub baud: u32,
     pub serial_port: String,
+    // Wi-Fi y telemetría HTTP del ESP32
+    #[serde(default)]
+    pub wifi_enabled: bool,
+    #[serde(default)]
     pub wifi_ssid: String,
+    #[serde(default)]
+    pub wifi_pass: String,
+    #[serde(default = "default_server_url")]
+    pub server_url: String,
+    // Bluetooth LE del ESP32
+    #[serde(default = "default_true")]
+    pub ble_enabled: bool,
+    #[serde(default = "default_ble_name")]
+    pub ble_name: String,
     // Servidores de destino
     pub servers: Vec<Server>,
     /// Tema visual; `default` mantiene compatibles los config.json antiguos.
@@ -58,14 +83,19 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            dht22_pin: 2,
+            dht22_pin: 4,
             mq_a0_pin: 34,
             mq_do_pin: 25,
             sample_interval_ms: 5000,
             link: LinkMode::Cable,
             baud: 115200,
             serial_port: String::new(),
+            wifi_enabled: false,
             wifi_ssid: String::new(),
+            wifi_pass: String::new(),
+            server_url: default_server_url(),
+            ble_enabled: true,
+            ble_name: default_ble_name(),
             servers: Vec::new(),
             theme: Theme::Dark,
         }
@@ -107,6 +137,28 @@ impl Config {
         Ok(path)
     }
 
+    /// Comando Wi-Fi para el ESP32 (se envía por cable o BLE).
+    pub fn to_wifi_payload(&self) -> String {
+        serde_json::json!({
+            "cmd": "wifi",
+            "enabled": self.wifi_enabled,
+            "ssid": self.wifi_ssid,
+            "pass": self.wifi_pass,
+            "url": self.server_url.trim_end_matches('/'),
+        })
+        .to_string()
+    }
+
+    /// Comando BLE para el ESP32 (se envía por cable o BLE).
+    pub fn to_ble_payload(&self) -> String {
+        serde_json::json!({
+            "cmd": "ble",
+            "enabled": self.ble_enabled,
+            "name": self.ble_name,
+        })
+        .to_string()
+    }
+
     /// JSON de configuración que se envía al ESP32 por el enlace activo.
     pub fn to_device_payload(&self) -> String {
         serde_json::json!({
@@ -129,7 +181,7 @@ mod tests {
         let cfg = Config::default();
         let v: serde_json::Value = serde_json::from_str(&cfg.to_device_payload()).unwrap();
         assert_eq!(v["cmd"], "config");
-        assert_eq!(v["dht22_pin"], 2);
+        assert_eq!(v["dht22_pin"], 4);
         assert_eq!(v["mq_a0_pin"], 34);
         assert_eq!(v["mq_do_pin"], 25);
         assert_eq!(v["interval_ms"], 5000);
@@ -147,6 +199,29 @@ mod tests {
         assert_eq!(back.servers.len(), 1);
         assert_eq!(back.servers[0].url, "http://10.0.0.2:8080");
         assert_eq!(back.link, LinkMode::Cable);
+    }
+
+    #[test]
+    fn payload_wifi_y_ble() {
+        let cfg = Config {
+            wifi_enabled: true,
+            wifi_ssid: "SENA".into(),
+            wifi_pass: "secreto".into(),
+            server_url: "http://192.168.1.174:8080/".into(),
+            ble_name: "SensorNode-RS".into(),
+            ..Default::default()
+        };
+
+        let wifi: serde_json::Value = serde_json::from_str(&cfg.to_wifi_payload()).unwrap();
+        assert_eq!(wifi["cmd"], "wifi");
+        assert_eq!(wifi["enabled"], true);
+        assert_eq!(wifi["ssid"], "SENA");
+        assert_eq!(wifi["url"], "http://192.168.1.174:8080");
+
+        let ble: serde_json::Value = serde_json::from_str(&cfg.to_ble_payload()).unwrap();
+        assert_eq!(ble["cmd"], "ble");
+        assert_eq!(ble["enabled"], true);
+        assert_eq!(ble["name"], "SensorNode-RS");
     }
 
     #[test]

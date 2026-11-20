@@ -2,10 +2,14 @@
 
 #include <ArduinoJson.h>
 
+#include "ble.h"
+#include "net.h"
+
 namespace protocol {
 
 static char in_buf[LINE_MAX_BUFFER];
 static size_t in_len = 0;
+static char out_buf[768];
 
 bool readLine(char *out, size_t len) {
   while (Serial.available() > 0) {
@@ -33,8 +37,12 @@ bool readLine(char *out, size_t len) {
 }
 
 static void send(JsonDocument &doc) {
-  serializeJson(doc, Serial);
+  size_t n = serializeJson(doc, out_buf, sizeof(out_buf));
+  if (n == 0) return;
+  Serial.write(out_buf, n);
   Serial.write('\n');
+  // Los clientes BLE reciben el JSON troceado y lo reensamblan por líneas.
+  ble::notifyJson(out_buf, n);
 }
 
 static void addPins(JsonDocument &doc, const Settings &s) {
@@ -43,19 +51,25 @@ static void addPins(JsonDocument &doc, const Settings &s) {
   doc["mq_do_pin"] = s.mq_do_pin;
 }
 
-void sendBoot(const Settings &s) {
-  JsonDocument doc;
-  doc["boot"] = "ok";
-  doc["fw"] = FW_VERSION;
-  doc["interval_ms"] = s.interval_ms;
-  doc["rl_ohm"] = s.rl_ohm;
-  doc["vcc_mv"] = s.vcc_mv;
-  addPins(doc, s);
-  send(doc);
+static void addNetwork(JsonDocument &doc, const Settings &s) {
+  JsonObject wifi = doc["wifi"].to<JsonObject>();
+  wifi["enabled"] = s.wifi_enabled;
+  wifi["ssid"] = s.wifi_ssid;
+  wifi["connected"] = net::isConnected();
+  wifi["ip"] = net::ip();
+  wifi["rssi"] = net::rssi();
+  wifi["url"] = s.server_url;
+  wifi["posts"] = net::posts();
+  wifi["fails"] = net::fails();
+
+  JsonObject ble = doc["ble"].to<JsonObject>();
+  ble["enabled"] = ble::isEnabled();
+  ble["name"] = ble::name();
+  ble["clients"] = ble::clientCount();
 }
 
-void sendSample(const SensorSample &m, uint32_t seq, uint32_t uptime_s) {
-  JsonDocument doc;
+void buildSample(JsonDocument &doc, const SensorSample &m, uint32_t seq,
+                 uint32_t uptime_s) {
   // Null explícito cuando el dato no existe: nunca un cero falso.
   if (m.dht_ok) {
     doc["t"] = roundf(m.t * 10.0f) / 10.0f;
@@ -75,6 +89,23 @@ void sendSample(const SensorSample &m, uint32_t seq, uint32_t uptime_s) {
   doc["dht_ok"] = m.dht_ok;
   doc["seq"] = seq;
   doc["up"] = uptime_s;
+}
+
+void sendBoot(const Settings &s) {
+  JsonDocument doc;
+  doc["boot"] = "ok";
+  doc["fw"] = FW_VERSION;
+  doc["interval_ms"] = s.interval_ms;
+  doc["rl_ohm"] = s.rl_ohm;
+  doc["vcc_mv"] = s.vcc_mv;
+  addPins(doc, s);
+  addNetwork(doc, s);
+  send(doc);
+}
+
+void sendSample(const SensorSample &m, uint32_t seq, uint32_t uptime_s) {
+  JsonDocument doc;
+  buildSample(doc, m, seq, uptime_s);
   send(doc);
 }
 
@@ -88,6 +119,7 @@ void sendStatus(const Settings &s, uint32_t seq, uint32_t uptime_s) {
   doc["rl_ohm"] = s.rl_ohm;
   doc["vcc_mv"] = s.vcc_mv;
   addPins(doc, s);
+  addNetwork(doc, s);
   doc["seq"] = seq;
   doc["up"] = uptime_s;
   doc["heap"] = ESP.getFreeHeap();

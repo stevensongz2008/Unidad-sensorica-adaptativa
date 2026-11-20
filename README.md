@@ -9,34 +9,23 @@ Sistema modular de telemetría ambiental y de gases basado en **ESP32**, una **a
 El sistema separa la **configuración y transporte local** (en tu equipo) del **almacenamiento y visualización web** (en la Raspberry Pi 4):
 
 ```text
-┌─────────────────────────────┐
-│           ESP32             │
-│  • DHT22  ──► GPIO 2        │
-│  • MQ (A0) ──► GPIO 34      │
-│  • MQ (DO) ──► GPIO 25      │
-└───────┬──────────┬──────────┘
-        │  Serial  │  BLE / Wi-Fi
-        ▼          ▼
-┌─────────────────────────────┐
-│   App Escritorio (Rust)     │
-│  • Configura sensores/muestreo│
-│  • Modo enlace: Cable/BT/Wi-Fi│
-│  • Indicador estado ESP32   │
-│  • Menú de Servidores (IP/URL)│
-└──────────────┬──────────────┘
-               │  HTTP / WebSocket / MQTT
-               ▼
-┌─────────────────────────────┐
-│    Raspberry Pi 4 Server    │
-│  • Ingesta de datos + DB    │
-│  • Dashboard Web con gráficas │
-└──────────────┬──────────────┘
-               │  cloudflared (Tunnel)
-               ▼
-┌─────────────────────────────┐
-│   Acceso Web vía Cloudflare │
-│  https://<tu-subdominio>.com│
-└─────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│                    ESP32                     │
+│  • DHT22  ──► GPIO 4                         │
+│  • MQ (A0) ──► GPIO 34 (ADC1)                │
+│  • MQ (DO) ──► GPIO 25                       │
+└───────┬───────────────────┬──────────────────┘
+        │ USB serie          │ BLE (NUS)         │ Wi-Fi STA
+        ▼                    ▼                   ▼  POST /api/readings
+┌──────────────────────┐  ┌──────────────────────────────────────┐
+│ App escritorio (Rust)│  │        Raspberry Pi 4 (Podman)       │
+│ • Cable / BLE / Wi-Fi│  │  • FastAPI + SQLite                  │
+│ • Config Wi-Fi y BLE │  │  • Sirve el dashboard web           │
+│ • Dashboard + CSV    │◄─┼─ GET /api/readings (modo Wi-Fi)     │
+└──────────────────────┘  └──────────────┬───────────────────────┘
+                                          │ Cloudflare Tunnel (pendiente)
+                                          ▼
+                                  https://<subdominio>
 ```
 
 ---
@@ -45,11 +34,10 @@ El sistema separa la **configuración y transporte local** (en tu equipo) del **
 
 | Componente | Estado |
 | ---------- | ------ |
-| App de escritorio (Rust + egui) | ✅ v0.1 — configurar sensores, enlace serie real, registro de muestras, exportar CSV |
-| Firmware ESP32 (C++ / arduino-cli) | ✅ v0.1 compilado — muestreo DHT22 + MQ, protocolo JSON serie, configuración en NVS · **sin probar en hardware** |
-| Enlace BLE / Wi-Fi | ⬜ pendiente (v0.2) |
-| Servidor Raspberry Pi (ingesta + DB) | ⬜ pendiente |
-| Dashboard web (frontend) | ✅ v0.1 — HTML/CSS/JS con la misma estética que la app, demo explícita y cliente API · **sin servidor todavía** |
+| App de escritorio (Rust + egui) | ✅ v0.2 — enlaces Cable/BLE/Wi-Fi, configuración Wi-Fi/BLE, dashboard, CSV |
+| Firmware ESP32 (C++ / arduino-cli) | ✅ v0.2 compilado — DHT22 + MQ, serie + BLE NUS + Wi-Fi HTTP, NVS · **sin probar en hardware** |
+| Servidor Raspberry Pi (ingesta + DB) | ✅ v0.2 — FastAPI + SQLite en contenedor Podman; desplegado en la Pi 4 (puerto 8080) |
+| Dashboard web | ✅ v0.2 — misma estética que la app, demo explícita y API en el mismo origen |
 | Cloudflare Tunnel | ⬜ pendiente |
 
 Todo lo marcado ✅ está implementado y probado en la medida indicada; lo marcado ⬜ no existe todavía.
@@ -62,7 +50,12 @@ Interfaz de escritorio con tema claro/oscuro, cinco secciones:
 
 - **Panel** — dashboard con tarjetas KPI (temperatura, humedad, gas, muestras), gráfico de tendencia con selector de métrica, anillos de estado actual, estado del enlace y últimas muestras.
 - **Configuración** — pines GPIO del DHT22, MQ A0 y MQ DO, intervalo de muestreo, envío de la configuración al ESP32.
-- **Enlace** — selección de modo (Cable / BLE / Wi-Fi); el modo Cable lista los puertos serie reales, abre el enlace y muestra el estado.
+- **Enlace** — tres modos reales:
+  - **Cable**: puerto serie del ESP32 (lectura y comandos).
+  - **Bluetooth LE**: busca el dispositivo por nombre (NUS), reensambla el JSON troceado y permite comandos.
+  - **Wi-Fi**: la app lee la API del servidor (`/api/readings`); el ESP32 publica cada muestra.
+  - En Wi-Fi/BLE se configuran SSID, contraseña, URL del servidor y nombre BLE; los
+    comandos se envían al ESP32 por Cable o BLE (Wi-Fi es de solo lectura en la app).
 - **Servidores** — alta/baja de servidores (nombre + URL) y prueba de conectividad TCP.
 - **Datos** — historial de muestras recibidas (hasta 5000), exportación a CSV en `~/Documentos/sensornode-datos.csv`.
 
@@ -70,8 +63,13 @@ La paleta y los estilos viven en `app/src/theme.rs`; los gráficos se dibujan co
 painter de egui en `app/src/charts.rs`. Los datos ausentes se muestran como huecos o
 guiones, nunca como ceros inventados.
 
-La configuración persiste en `~/.config/sensornode-rs/config.json` (incluye el tema
-elegido). El protocolo serie está descrito en [`docs/protocolo-serie.md`](docs/protocolo-serie.md).
+La configuración persiste en `~/.config/sensornode-rs/config.json` (tema, pines,
+Wi-Fi, URL y nombre BLE). El archivo se crea con permisos `0600` porque puede contener
+la contraseña Wi-Fi. El protocolo completo (serie, BLE y Wi-Fi) está en
+[`docs/protocolo-serie.md`](docs/protocolo-serie.md).
+
+El cliente BLE usa `btleplug`; en Linux necesita D-Bus/BlueZ y `libdbus-1-dev` para
+compilar (ver requisitos). La contraseña Wi-Fi se redacta en el registro de la app.
 
 ### Compilar y ejecutar
 
@@ -81,8 +79,9 @@ cargo build --release -p sensornode-rs   # binario en target/release/sensornode-
 ./scripts/package.sh                     # paquete descargable en dist/
 ```
 
-Requisitos en Linux (Arch/CachyOS): `rust`, `pkgconf`, `libudev` y las librerías de
-X11/Wayland habituales. En Debian/Ubuntu: `pkg-config libudev-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev`.
+Requisitos en Linux (Arch/CachyOS): `rust`, `pkgconf`, `libudev`, `dbus` y las
+librerías de X11/Wayland habituales. En Debian/Ubuntu:
+`pkg-config libudev-dev libdbus-1-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev`.
 
 ### Acceso al puerto serie
 
@@ -103,6 +102,36 @@ git tag v0.1.0 && git push origin v0.1.0
 
 El workflow `.github/workflows/release.yml` compila en los tres sistemas y adjunta
 `.tar.gz` / `.zip` con su `sha256` a la release de GitHub.
+
+---
+
+## Servidor y contenedor
+
+`container/` — API de ingesta + dashboard web en un solo contenedor Podman/Docker,
+multi-arquitectura (amd64/arm64):
+
+- FastAPI + SQLite (`/data/sensornode.db`) y la web estática servida en el mismo
+  origen (sin CORS entre la página y la API).
+- Endpoints: `GET /health`, `POST /api/readings`, `GET /api/readings`,
+  `GET /api/stats`.
+- Persistencia en volumen `sensornode-data`; puerto **8080**.
+- Windows 10/11 y Linux: `compose.yaml`, `run.sh` (Linux) y `run.ps1` (Windows).
+- En la Raspberry Pi 4 se opera con Podman (rootful) y la unidad
+  [`container/systemd/container-sensornode-web.service`](container/systemd/container-sensornode-web.service),
+  habilitada con systemd para arrancar en el boot.
+- Desplegado en **http://192.168.1.174:8080** (LAN).
+
+```bash
+cd container
+./run.sh                 # Linux (Podman o Docker)
+# Windows PowerShell:
+# .\run.ps1
+# o: docker compose up -d --build / podman compose up -d --build
+```
+
+Abrir `http://localhost:8080` (o `http://192.168.1.174:8080` en la LAN). La web
+detecta la API local y empieza a leer. Detalle de variables, volumen, despliegue en
+la Pi y seguridad en [`container/README.md`](container/README.md).
 
 ---
 
@@ -128,41 +157,60 @@ python3 -m http.server 8080
 # http://localhost:8080
 ```
 
-El contrato de la API, CORS, los campos aceptados y el modo demo están documentados
-en [`web/README.md`](web/README.md). El servidor de ingesta en la Raspberry Pi 4
-sigue pendiente.
+Si se sirve desde el contenedor, la web detecta `/health` en el mismo origen y se
+conecta sola a la API. El contrato, CORS y el modo demo están en
+[`web/README.md`](web/README.md). El servicio de ingesta y el contenedor se describen
+en [`container/README.md`](container/README.md).
 
 ---
 
 ## Firmware ESP32
 
 `firmware/sensornode/` — C++ con el core `esp32:esp32` 3.3.12 (arduino-cli).
-Librerías: `DHT sensor library`, `ArduinoJson` 7.
+Librerías: `DHT sensor library`, `ArduinoJson` 7, `BLE` y `WiFi` del core.
 
 | Archivo | Contenido |
 | ------- | --------- |
-| `sensornode.ino` | setup/loop, despacho de comandos |
-| `settings.h/.cpp` | configuración persistente en NVS + validación |
+| `sensornode.ino` | setup/loop, comandos y encolado de muestras |
+| `settings.h/.cpp` | NVS: pines, muestreo, Wi-Fi, URL y BLE + validación |
 | `sensors.h/.cpp` | DHT22, MQ analógico con sobremuestreo, Rs, DO |
-| `protocol.h/.cpp` | lectura no bloqueante de líneas y emisión JSON |
+| `protocol.h/.cpp` | JSON de línea, comandos y salida serie + BLE |
+| `net.h/.cpp` | Wi-Fi STA + POST HTTP en tarea FreeRTOS aparte |
+| `ble.h/.cpp` | Servicio NUS, notificaciones troceadas y comandos RX |
 
-Comportamiento:
+Comportamiento v0.2:
 
-- Muestrea cada `interval_ms` (por defecto 5000, mínimo 2000) y emite una línea JSON
-  por muestra: `{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1,...}`.
+- Muestrea cada `interval_ms` (5000 por defecto, mínimo 2000) y emite la misma línea
+  JSON por serie y por BLE: `{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1,...}`.
 - Si el DHT22 falla envía `t`/`h` en `null` y `dht_ok:false`; nunca ceros falsos.
-- Comandos por serie: `config`, `start`, `stop`, `status`, `ping`, `defaults`, `reboot`.
-- La configuración se guarda en NVS y sobrevive al apagado; `start`/`stop` no se persiste.
-- Sin Wi-Fi ni BLE todavía: la app v0.1 también usa solo cable.
+- Comandos: `config`, `wifi`, `ble`, `start`, `stop`, `status`, `ping`, `defaults`, `reboot`.
+- Wi-Fi: se activa con `cmd:"wifi"`; publica cada muestra en
+  `{server_url}/api/readings` sin bloquear el muestreo. URL por defecto:
+  `http://192.168.1.174:8080`.
+- BLE: servicio NUS (`6e400001-…`), nombre `SensorNode-RS`, JSON troceado en
+  notificaciones de 20 bytes y comandos por escritura terminados en `\n`.
+- La configuración se guarda en NVS; `start`/`stop` no se persiste.
+- La contraseña Wi-Fi no se incluye en `status` ni en los registros.
 
 ```bash
 ./scripts/build-firmware.sh              # compila -> dist/firmware/
 ./scripts/flash-firmware.sh /dev/ttyUSB0 # compila, flashea y abre monitor serie
 ```
 
-Estado de verificación: **compila** (304 KB de flash, 23 %; 22 KB de RAM, 6 %) pero
-**no se ha flasheado ni probado con sensores físicos**. El firmware no se considera
-funcional hasta verlo en hardware.
+La compilación usa la partición **`huge_app`** (3 MB APP / 1 MB SPIFFS) porque Wi-Fi +
+BLE + HTTP superan la partición por defecto. Los scripts ya la pasan como FQBN:
+
+```text
+esp32:esp32:esp32:PartitionScheme=huge_app
+```
+
+Estado de verificación: **compila** (1.71 MB de flash, 54 % de 3 MB; 66 KB de RAM,
+20 %) pero **no se ha flasheado ni probado con hardware**. El firmware no se considera
+funcional hasta verlo en el ESP32 con sensores físicos.
+
+Los binarios compilados (app, bootloader, particiones y `merged.bin` para flashear en
+`0x0`) están en [`firmware/releases/v0.2.0/`](firmware/releases/v0.2.0/) con sus
+SHA-256 y las instrucciones de configuración Wi-Fi/BLE.
 
 Advertencias de cableado (detalle en [`docs/protocolo-serie.md`](docs/protocolo-serie.md)):
 

@@ -10,9 +10,19 @@ use std::time::{Duration, Instant};
 /// Protocolo: una línea JSON por muestra, ej. {"t":25.3,"h":60.1,"mq_a0":1234,"mq_do":1}
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Reading {
+    /// Marca de tiempo en segundos (la API la entrega en ms; se normaliza antes).
+    #[serde(default, alias = "epoch", alias = "timestamp")]
+    pub ts: Option<u64>,
+    /// Contador de muestras del ESP32; útil para deduplicar la API.
+    #[serde(default)]
+    pub seq: Option<u32>,
+    #[serde(default, alias = "temp", alias = "temperature")]
     pub t: Option<f32>,
+    #[serde(default, alias = "hum", alias = "humidity")]
     pub h: Option<f32>,
+    #[serde(default, alias = "gas", alias = "mqA0", alias = "adc")]
     pub mq_a0: Option<u16>,
+    #[serde(default, alias = "mqDo", alias = "do")]
     pub mq_do: Option<u8>,
 }
 
@@ -60,7 +70,8 @@ impl SerialLink {
                             let _ = write_port.flush();
                         }
                         Ok(Cmd::Close) => {
-                            let _ = ev_tx.send(Event::Closed("Enlace cerrado por el usuario".into()));
+                            let _ =
+                                ev_tx.send(Event::Closed("Enlace cerrado por el usuario".into()));
                             return;
                         }
                         Err(TryRecvError::Empty) => break,
@@ -133,7 +144,9 @@ pub fn probe_server(url: &str, timeout: Duration) -> Result<String, String> {
     let addr = format!("{host}:{port}");
     let started = Instant::now();
     match std::net::TcpStream::connect_timeout(
-        &addr.parse().map_err(|_| format!("Dirección inválida: {addr}"))?,
+        &addr
+            .parse()
+            .map_err(|_| format!("Dirección inválida: {addr}"))?,
         timeout,
     ) {
         Ok(_) => Ok(format!("OK — {} ms", started.elapsed().as_millis())),
@@ -153,7 +166,9 @@ fn parse_host_port(url: &str) -> Result<(String, u16), String> {
     }
     match s.rsplit_once(':') {
         Some((host, port)) if !host.is_empty() => {
-            let port: u16 = port.parse().map_err(|_| format!("Puerto inválido: {port}"))?;
+            let port: u16 = port
+                .parse()
+                .map_err(|_| format!("Puerto inválido: {port}"))?;
             Ok((host.to_string(), port))
         }
         _ => Ok((s.to_string(), 80)),
@@ -172,15 +187,25 @@ mod tests {
 
     #[test]
     fn parsea_urls_con_y_sin_esquema() {
-        assert_eq!(parse_host_port("http://192.168.1.50:8080").unwrap(), ("192.168.1.50".into(), 8080));
-        assert_eq!(parse_host_port("https://pi.local/").unwrap(), ("pi.local".into(), 80));
-        assert_eq!(parse_host_port("10.0.0.2:9000").unwrap(), ("10.0.0.2".into(), 9000));
+        assert_eq!(
+            parse_host_port("http://192.168.1.50:8080").unwrap(),
+            ("192.168.1.50".into(), 8080)
+        );
+        assert_eq!(
+            parse_host_port("https://pi.local/").unwrap(),
+            ("pi.local".into(), 80)
+        );
+        assert_eq!(
+            parse_host_port("10.0.0.2:9000").unwrap(),
+            ("10.0.0.2".into(), 9000)
+        );
         assert!(parse_host_port("").is_err());
     }
 
     #[test]
     fn lee_linea_de_muestra() {
-        let r: Reading = serde_json::from_str(r#"{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1}"#).unwrap();
+        let r: Reading =
+            serde_json::from_str(r#"{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1}"#).unwrap();
         assert_eq!(r.t, Some(24.7));
         assert_eq!(r.mq_a0, Some(1380));
     }
@@ -190,6 +215,18 @@ mod tests {
         let r: Reading = serde_json::from_str(r#"{"mq_a0":900}"#).unwrap();
         assert_eq!(r.t, None);
         assert_eq!(r.mq_a0, Some(900));
+    }
+
+    #[test]
+    fn acepta_aliases_de_la_api() {
+        let line = r#"{"ts":1763590000,"seq":7,"temp":24.1,"humidity":61.5,"gas":1500,"mqDo":1}"#;
+        let r: Reading = serde_json::from_str(line).unwrap();
+        assert_eq!(r.ts, Some(1763590000));
+        assert_eq!(r.seq, Some(7));
+        assert_eq!(r.t, Some(24.1));
+        assert_eq!(r.h, Some(61.5));
+        assert_eq!(r.mq_a0, Some(1500));
+        assert_eq!(r.mq_do, Some(1));
     }
 
     /// Línea real del firmware (firmware/sensornode v0.1.0): nulls y campos extra.

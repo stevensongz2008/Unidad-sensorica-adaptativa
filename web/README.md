@@ -25,6 +25,11 @@ También sirve cualquier servidor estático (Nginx, Caddy, `npx serve`). Evita a
 archivo con `file://` si vas a usar la API: el origen sería `null` y el navegador
 aplicaría restricciones de CORS distintas.
 
+**Servido por el contenedor**: al abrir `http://<host>:8080` la web consulta
+`/health` en el mismo origen; si responde `{"status":"ok"}`, configura la API sola y
+empieza a leer. No hace falta escribir la URL. Ver
+[`../container/README.md`](../container/README.md).
+
 ## Enlaces profundos
 
 | Parámetro | Efecto |
@@ -34,6 +39,7 @@ aplicaría restricciones de CORS distintas.
 | `?demo=1` | Carga 180 muestras sintéticas marcadas como **DEMO** |
 | `?api=http://host:puerto` | Configura la URL base de la API |
 | `?connect=1` | Conecta y empieza a consultar la API al cargar |
+| — | Sin `api=` y servida por el contenedor, autodetecta `/health` en el mismo origen |
 
 Ejemplo para una Raspberry Pi en la LAN:
 
@@ -78,7 +84,12 @@ Cada muestra admite estos campos (se aceptan alias del firmware):
 
 **Deduplicación:** la web identifica una muestra por `ts` + `seq` (o solo `ts` si no
 hay `seq`). Si el servidor devuelve una ventana móvil en cada consulta, no se
-acumulan duplicados.
+acumulan duplicados. El backend incluido devuelve `ts` en **milisegundos**; la app de
+escritorio lo convierte a segundos y la web lo muestra en UTC.
+
+El backend de referencia está en [`../container/app.py`](../container/app.py) y sirve
+la web desde `/`: no hay CORS entre página y API. `POST /api/readings` acepta el JSON
+del firmware por Wi-Fi; `GET /api/readings` alimenta este panel.
 
 **CORS:** el servidor debe enviar, por ejemplo:
 
@@ -149,6 +160,7 @@ huecos reales y tooltip con el valor exacto. Cada SVG lleva `role="img"` y un
 
 - ✅ Frontend funcional y probado con una API simulada (CORS, polling, deduplicación).
 - ✅ Modo demo explícito, tema claro/oscuro, persistencia local y enlaces profundos.
-- ⬜ Servidor de ingesta/DB en la Raspberry Pi 4.
-- ⬜ Enlace serie, BLE y Wi-Fi (pertenecen a la app de escritorio).
+- ✅ Servidor de ingesta + SQLite en contenedor Podman/Docker (`../container/`).
+- ✅ Autodetección de la API cuando se sirve desde el contenedor.
+- ✅ Enlaces Cable/BLE/Wi-Fi en la app de escritorio; firmware v0.2.
 - ⬜ Autenticación y túnel (Cloudflare Tunnel/VPN).

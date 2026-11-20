@@ -998,6 +998,30 @@
     }
   }
 
+  async function autoDetectApi() {
+    if (!location.protocol.startsWith('http')) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const response = await fetch('/health', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!response.ok) return;
+      const data = await response.json().catch(() => null);
+      if (!data || data.status !== 'ok') return;
+      state.config.apiUrl = location.origin;
+      saveConfig({ silent: true });
+      el('apiUrl').value = state.config.apiUrl;
+      log(`API local detectada: ${location.origin}`);
+      connectApi();
+    } catch {
+      // Servidor estático sin API: se queda en modo vacío/demo.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function testApi() {
     const base = apiBase();
     if (!base) {
@@ -1502,6 +1526,8 @@
 
     if (params.get('connect') === '1' && state.config.apiUrl && !state.demo) {
       connectApi();
+    } else if (!state.demo && !state.config.apiUrl) {
+      autoDetectApi();
     }
 
     log('SensorNode RS · interfaz web lista');

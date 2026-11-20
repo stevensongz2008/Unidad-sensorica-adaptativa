@@ -356,7 +356,10 @@ pub fn ring(ui: &mut Ui, size: f32, p: &Palette, d: RingData<'_>) -> Response {
             .collect()
     };
 
-    painter.add(Shape::line(arc(1.0), Stroke::new(thickness, p.border_strong)));
+    painter.add(Shape::line(
+        arc(1.0),
+        Stroke::new(thickness, p.border_strong),
+    ));
     let f = d.fraction.clamp(0.0, 1.0);
     if f > 0.004 {
         painter.add(Shape::line(arc(f), Stroke::new(thickness, d.color)));

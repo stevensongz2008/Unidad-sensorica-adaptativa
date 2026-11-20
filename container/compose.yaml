@@ -1,0 +1,32 @@
+# Compatible con Docker Compose y Podman Compose.
+# Ejecutar desde esta carpeta: docker compose up -d --build
+#                             podman compose up -d --build
+services:
+  sensornode:
+    build:
+      context: ..
+      dockerfile: container/Dockerfile
+    image: sensornode-web:0.2
+    container_name: sensornode-web
+    ports:
+      - "8080:8080"
+    volumes:
+      - sensornode-data:/data
+    environment:
+      SENSORNODE_DB: /data/sensornode.db
+      SENSORNODE_MAX_ROWS: "200000"
+      TZ: America/Bogota
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  sensornode-data:

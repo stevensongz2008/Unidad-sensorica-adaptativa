@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 SKETCH="firmware/sensornode"
-FQBN="${FQBN:-esp32:esp32:esp32}"
+FQBN="${FQBN:-esp32:esp32:esp32:PartitionScheme=huge_app}"
 OUT="dist/firmware"
 
 mkdir -p "$OUT"
