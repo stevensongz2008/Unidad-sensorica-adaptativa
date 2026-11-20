@@ -58,15 +58,20 @@ Todo lo marcado ✅ está implementado y compila; lo marcado ⬜ no existe todav
 
 ## App de escritorio
 
-Interfaz mínima (sin estilado), cuatro pestañas:
+Interfaz de escritorio con tema claro/oscuro, cinco secciones:
 
+- **Panel** — dashboard con tarjetas KPI (temperatura, humedad, gas, muestras), gráfico de tendencia con selector de métrica, anillos de estado actual, estado del enlace y últimas muestras.
 - **Configuración** — pines GPIO del DHT22, MQ A0 y MQ DO, intervalo de muestreo, envío de la configuración al ESP32.
 - **Enlace** — selección de modo (Cable / BLE / Wi-Fi); el modo Cable lista los puertos serie reales, abre el enlace y muestra el estado.
 - **Servidores** — alta/baja de servidores (nombre + URL) y prueba de conectividad TCP.
-- **Datos** — últimas 500 muestras recibidas, exportación a CSV en `~/Documentos/sensornode-datos.csv`.
+- **Datos** — historial de muestras recibidas (hasta 5000), exportación a CSV en `~/Documentos/sensornode-datos.csv`.
 
-La configuración persiste en `~/.config/sensornode-rs/config.json`.
-El protocolo serie está descrito en [`docs/protocolo-serie.md`](docs/protocolo-serie.md).
+La paleta y los estilos viven en `app/src/theme.rs`; los gráficos se dibujan con el
+painter de egui en `app/src/charts.rs`. Los datos ausentes se muestran como huecos o
+guiones, nunca como ceros inventados.
+
+La configuración persiste en `~/.config/sensornode-rs/config.json` (incluye el tema
+elegido). El protocolo serie está descrito en [`docs/protocolo-serie.md`](docs/protocolo-serie.md).
 
 ### Compilar y ejecutar
 

@@ -4,6 +4,14 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+/// Tema visual de la aplicación.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkMode {
     Cable,
@@ -42,6 +50,9 @@ pub struct Config {
     pub wifi_ssid: String,
     // Servidores de destino
     pub servers: Vec<Server>,
+    /// Tema visual; `default` mantiene compatibles los config.json antiguos.
+    #[serde(default)]
+    pub theme: Theme,
 }
 
 impl Default for Config {
@@ -56,6 +67,7 @@ impl Default for Config {
             serial_port: String::new(),
             wifi_ssid: String::new(),
             servers: Vec::new(),
+            theme: Theme::Dark,
         }
     }
 }
@@ -86,10 +98,12 @@ impl Config {
     pub fn save(&self) -> Result<PathBuf, String> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
+            fs::create_dir_all(dir)
+                .map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&path, json).map_err(|e| format!("No se pudo escribir {}: {e}", path.display()))?;
+        fs::write(&path, json)
+            .map_err(|e| format!("No se pudo escribir {}: {e}", path.display()))?;
         Ok(path)
     }
 
@@ -133,5 +147,18 @@ mod tests {
         assert_eq!(back.servers.len(), 1);
         assert_eq!(back.servers[0].url, "http://10.0.0.2:8080");
         assert_eq!(back.link, LinkMode::Cable);
+    }
+
+    #[test]
+    fn config_antigua_sin_theme_carga_con_oscuro() {
+        // config.json generado por v0.1.0: no tiene el campo `theme`.
+        let json = r#"{
+            "dht22_pin": 2, "mq_a0_pin": 34, "mq_do_pin": 25,
+            "sample_interval_ms": 5000, "link": "Cable", "baud": 115200,
+            "serial_port": "", "wifi_ssid": "", "servers": []
+        }"#;
+        let cfg: Config = serde_json::from_str(json).unwrap();
+        assert_eq!(cfg.theme, Theme::Dark);
+        assert_eq!(cfg.dht22_pin, 2);
     }
 }
