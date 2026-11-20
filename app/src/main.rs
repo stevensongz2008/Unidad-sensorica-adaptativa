@@ -205,7 +205,9 @@ impl App {
                         ts: r.ts.unwrap_or_else(now_secs),
                         t: r.t,
                         h: r.h,
-                        mq_a0: r.mq_a0,
+                        mq_a0: r
+                            .mq_a0
+                            .map(|v| v.round().clamp(0.0, u16::MAX as f32) as u16),
                         mq_do: r.mq_do,
                     });
                     while self.readings.len() > MAX_READINGS {

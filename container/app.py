@@ -82,7 +82,7 @@ def init_db() -> None:
                 seq INTEGER,
                 temp REAL,
                 hum REAL,
-                gas REAL,
+                gas INTEGER,
                 mq_do INTEGER,
                 mq_mv INTEGER,
                 mq_rs REAL,
@@ -160,7 +160,7 @@ def normalize(item: dict[str, Any]) -> dict[str, Any] | None:
         "seq": as_int(item.get("seq")),
         "temp": temp,
         "hum": hum,
-        "gas": gas,
+        "gas": int(round(gas)) if gas is not None else None,
         "mq_do": mq_do,
         "mq_mv": as_int(pick(item, "mq_mv", "mv")),
         "mq_rs": as_float(pick(item, "mq_rs", "rs")),
@@ -258,7 +258,8 @@ def readings(limit: int = 500, since: int = 0) -> dict[str, Any]:
         rows = conn.execute(
             """
             SELECT * FROM (
-                SELECT id, ts, device, source, seq, temp, hum, gas,
+                SELECT id, ts, device, source, seq, temp, hum,
+                       CAST(gas AS INTEGER) AS gas,
                        mq_do, mq_mv, mq_rs, dht_ok, uptime
                 FROM readings
                 WHERE ts >= ?

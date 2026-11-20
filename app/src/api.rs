@@ -337,6 +337,6 @@ mod tests {
         let readings = parse_readings(body).unwrap();
         assert_eq!(readings.len(), 2);
         assert_eq!(readings[0].ts, Some(1763590000));
-        assert_eq!(readings[1].mq_a0, Some(1305));
+        assert_eq!(readings[1].mq_a0, Some(1305.0));
     }
 }

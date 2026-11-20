@@ -21,7 +21,7 @@ pub struct Reading {
     #[serde(default, alias = "hum", alias = "humidity")]
     pub h: Option<f32>,
     #[serde(default, alias = "gas", alias = "mqA0", alias = "adc")]
-    pub mq_a0: Option<u16>,
+    pub mq_a0: Option<f32>,
     #[serde(default, alias = "mqDo", alias = "do")]
     pub mq_do: Option<u8>,
 }
@@ -207,14 +207,14 @@ mod tests {
         let r: Reading =
             serde_json::from_str(r#"{"t":24.7,"h":58.2,"mq_a0":1380,"mq_do":1}"#).unwrap();
         assert_eq!(r.t, Some(24.7));
-        assert_eq!(r.mq_a0, Some(1380));
+        assert_eq!(r.mq_a0, Some(1380.0));
     }
 
     #[test]
     fn muestra_parcial_no_falla() {
         let r: Reading = serde_json::from_str(r#"{"mq_a0":900}"#).unwrap();
         assert_eq!(r.t, None);
-        assert_eq!(r.mq_a0, Some(900));
+        assert_eq!(r.mq_a0, Some(900.0));
     }
 
     #[test]
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(r.seq, Some(7));
         assert_eq!(r.t, Some(24.1));
         assert_eq!(r.h, Some(61.5));
-        assert_eq!(r.mq_a0, Some(1500));
+        assert_eq!(r.mq_a0, Some(1500.0));
         assert_eq!(r.mq_do, Some(1));
     }
 
@@ -242,6 +242,6 @@ mod tests {
         let r: Reading = serde_json::from_str(faulty).unwrap();
         assert_eq!(r.t, None);
         assert_eq!(r.h, None);
-        assert_eq!(r.mq_a0, Some(1380));
+        assert_eq!(r.mq_a0, Some(1380.0));
     }
 }
