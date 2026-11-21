@@ -1146,7 +1146,7 @@
     state.config.pins.dht22 = clamp(numOrNull(el('pinDht').value) ?? 4, 0, 39);
     state.config.pins.mqA0 = clamp(numOrNull(el('pinA0').value) ?? 34, 0, 39);
     state.config.pins.mqDo = clamp(numOrNull(el('pinDo').value) ?? 25, 0, 39);
-    state.config.intervalMs = clamp(numOrNull(el('intervalMs').value) ?? 5000, 200, 600000);
+    state.config.intervalMs = clamp(numOrNull(el('intervalMs').value) ?? 5000, 2000, 600000);
     state.config.apiUrl = normalizeApiUrl(el('apiUrl').value);
     const ssid = document.getElementById('ssid');
     if (ssid) state.config.ssid = ssid.value;
@@ -1164,7 +1164,7 @@
   }
 
   function renderIntervalHuman() {
-    const ms = clamp(numOrNull(el('intervalMs').value) ?? 5000, 200, 600000);
+    const ms = clamp(numOrNull(el('intervalMs').value) ?? 5000, 2000, 600000);
     el('intervalHuman').textContent = `${(ms / 1000).toFixed(1)} s · ${Math.round(
       60000 / ms
     )}/min`;

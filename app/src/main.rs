@@ -9,7 +9,7 @@ mod theme;
 use api::ApiLink;
 use ble::BleLink;
 use charts::{ring, sparkline, trend, RingData, TrendData};
-use config::{Config, LinkMode, Server, Theme};
+use config::{Config, LinkMode, Server, Theme, MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Pos2,
     Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
@@ -222,6 +222,13 @@ impl App {
             self.set_status("Desconectado");
             self.push_log(format!("Enlace cerrado: {reason}"));
         }
+    }
+
+    fn has_write_link(&self) -> bool {
+        self.link
+            .as_ref()
+            .map(|link| link.writable())
+            .unwrap_or(false)
     }
 
     fn send_payload(&mut self, payload: &str, shown: &str, ok: &str) {
@@ -530,9 +537,7 @@ impl App {
                     .add_sized(
                         [w, 32.0],
                         egui::Button::new(
-                            RichText::new("Guardar configuración")
-                                .size(12.0)
-                                .color(p.text),
+                            RichText::new("Guardar en el PC").size(12.0).color(p.text),
                         )
                         .fill(p.card)
                         .stroke(Stroke::new(1.0_f32, p.border))
@@ -1162,7 +1167,7 @@ impl App {
                             ui.add_sized(
                                 [104.0, 26.0],
                                 egui::DragValue::new(&mut self.cfg.sample_interval_ms)
-                                    .range(200..=600_000)
+                                    .range(MIN_INTERVAL_MS..=MAX_INTERVAL_MS)
                                     .speed(50.0)
                                     .suffix(" ms"),
                             );
@@ -1178,15 +1183,33 @@ impl App {
                                 .color(p2.text_muted),
                             );
                         });
+                        let writable = self.has_write_link();
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            if theme::primary_button(ui, &p2, "Enviar al ESP32").clicked() {
-                                self.send_config();
-                            }
+                            ui.add_enabled_ui(writable, |ui| {
+                                if theme::primary_button(ui, &p2, "Enviar al ESP32").clicked() {
+                                    self.send_config();
+                                }
+                            });
                             if theme::ghost_button(ui, &p2, "Ver JSON").clicked() {
                                 self.notice = Some(self.cfg.to_device_payload());
                             }
                         });
+                        if !writable {
+                            ui.label(
+                                RichText::new("Conecta Cable o BLE para enviar al ESP32.")
+                                    .size(10.0)
+                                    .color(p2.warn),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "«Guardar en el PC» solo guarda aquí; para aplicarlo en el ESP32 usa «Enviar al ESP32».",
+                                )
+                                .size(10.0)
+                                .color(p2.text_muted),
+                            );
+                        }
                     });
                 });
 
@@ -1383,11 +1406,15 @@ impl App {
                                 );
                             });
                             ui.checkbox(&mut self.cfg.ble_enabled, "Activar BLE en el ESP32");
+                            let writable = self.has_write_link();
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if theme::primary_button(ui, &p, "Guardar en el ESP32").clicked() {
-                                    self.send_ble_config();
-                                }
+                                ui.add_enabled_ui(writable, |ui| {
+                                    if theme::primary_button(ui, &p, "Guardar en el ESP32").clicked()
+                                    {
+                                        self.send_ble_config();
+                                    }
+                                });
                                 if self.link.is_none() {
                                     if theme::ghost_button(ui, &p, "Conectar por BLE").clicked() {
                                         if let Err(e) = self.connect() {
@@ -1404,6 +1431,15 @@ impl App {
                                 };
                                 theme::pill(ui, &p, &text, Some(color));
                             });
+                            if !writable {
+                                ui.label(
+                                    RichText::new(
+                                        "Sin enlace de escritura: conecta Cable o BLE para guardar en el ESP32.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.warn),
+                                );
+                            }
                             ui.add_space(10.0);
                             theme::inset(&p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -1449,11 +1485,15 @@ impl App {
                                 );
                             });
                             ui.checkbox(&mut self.cfg.wifi_enabled, "Activar Wi-Fi en el ESP32");
+                            let writable = self.has_write_link();
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if theme::primary_button(ui, &p, "Guardar en el ESP32").clicked() {
-                                    self.send_wifi_config();
-                                }
+                                ui.add_enabled_ui(writable, |ui| {
+                                    if theme::primary_button(ui, &p, "Guardar en el ESP32").clicked()
+                                    {
+                                        self.send_wifi_config();
+                                    }
+                                });
                                 if theme::ghost_button(ui, &p, "Probar alcance").clicked() {
                                     self.probe_api();
                                 }
@@ -1473,12 +1513,21 @@ impl App {
                                 };
                                 theme::pill(ui, &p, &text, Some(color));
                             });
+                            if !writable {
+                                ui.label(
+                                    RichText::new(
+                                        "Sin enlace de escritura: conecta Cable o BLE para guardar en el ESP32.",
+                                    )
+                                    .size(10.0)
+                                    .color(p.warn),
+                                );
+                            }
                             ui.add_space(10.0);
                             theme::inset(&p).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(
                                     RichText::new(
-                                        "Guardar envía SSID, contraseña y URL al ESP32 por Cable o BLE. El enlace Wi-Fi de la app es de solo lectura; la contraseña no se escribe en el registro.",
+                                        "Guardar envía SSID, contraseña y URL al ESP32 por Cable o BLE. El enlace Wi-Fi de la app es de solo lectura; la contraseña no se escribe en el registro. El ESP32 guarda todo en NVS: al desconectar el USB y alimentarlo aparte, se reconecta solo.",
                                     )
                                     .size(10.5)
                                     .color(p.text_muted),

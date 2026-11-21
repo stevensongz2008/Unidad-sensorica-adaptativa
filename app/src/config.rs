@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+/// Límites que impone el firmware (`firmware/sensornode/settings.h`).
+/// El DHT22 no refresca más rápido de 2 s.
+pub const MIN_INTERVAL_MS: u32 = 2_000;
+pub const MAX_INTERVAL_MS: u32 = 600_000;
+
 /// Tema visual de la aplicación.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Theme {
@@ -115,7 +120,10 @@ impl Config {
         let path = Self::path();
         match fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Config>(&text) {
-                Ok(cfg) => (cfg, None),
+                Ok(mut cfg) => {
+                    cfg.sanitize();
+                    (cfg, None)
+                }
                 Err(e) => (
                     Config::default(),
                     Some(format!("Config corrupta ({}): se usó la de defecto", e)),
@@ -125,13 +133,22 @@ impl Config {
         }
     }
 
+    /// Acota valores que el firmware rechazaría (p. ej. config.json antiguos).
+    pub fn sanitize(&mut self) {
+        self.sample_interval_ms = self
+            .sample_interval_ms
+            .clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
+    }
+
     pub fn save(&self) -> Result<PathBuf, String> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)
                 .map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
         }
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let mut snapshot = self.clone();
+        snapshot.sanitize();
+        let json = serde_json::to_string_pretty(&snapshot).map_err(|e| e.to_string())?;
         fs::write(&path, json)
             .map_err(|e| format!("No se pudo escribir {}: {e}", path.display()))?;
         Ok(path)
@@ -166,7 +183,9 @@ impl Config {
             "dht22_pin": self.dht22_pin,
             "mq_a0_pin": self.mq_a0_pin,
             "mq_do_pin": self.mq_do_pin,
-            "interval_ms": self.sample_interval_ms,
+            "interval_ms": self
+                .sample_interval_ms
+                .clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS),
         })
         .to_string()
     }
@@ -222,6 +241,19 @@ mod tests {
         assert_eq!(ble["cmd"], "ble");
         assert_eq!(ble["enabled"], true);
         assert_eq!(ble["name"], "SensorNode-RS");
+    }
+
+    #[test]
+    fn intervalo_fuera_de_rango_se_acota_al_minimo_del_firmware() {
+        let mut cfg = Config::default();
+        cfg.sample_interval_ms = 1000;
+        cfg.sanitize();
+        assert_eq!(cfg.sample_interval_ms, MIN_INTERVAL_MS);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&cfg.to_device_payload()).unwrap()
+                ["interval_ms"],
+            MIN_INTERVAL_MS
+        );
     }
 
     #[test]
