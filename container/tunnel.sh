@@ -16,7 +16,7 @@ cd "$ROOT"
 NAME="${SENSORNODE_TUNNEL_NAME:-sensornode-tunnel}"
 SERVER="${SENSORNODE_CONTAINER:-sensornode-web}"
 LOCAL_URL="${SENSORNODE_LOCAL_URL:-http://127.0.0.1:8080}"
-IMAGE="${SENSORNODE_TUNNEL_IMAGE:-cloudflare/cloudflared:latest}"
+IMAGE="${SENSORNODE_TUNNEL_IMAGE:-docker.io/cloudflare/cloudflared:latest}"
 
 STOP=0
 case "${1:-}" in

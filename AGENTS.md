@@ -80,7 +80,7 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
 - **Seguridad del servidor**: sin autenticación ni TLS, pensado para LAN; CORS `*` es
   intencional para clientes de desarrollo. No publiques el 8080 a Internet.
 - **Cloudflare Quick Tunnel**: `container/tunnel.sh` crea `sensornode-tunnel` con
-  `cloudflare/cloudflared:latest`, `--network host` e imprime una URL temporal
+  `docker.io/cloudflare/cloudflared:latest`, `--network host` e imprime una URL temporal
   `*.trycloudflare.com`. No tiene autenticación; no lo dejes expuesto ni publiques
   datos reales. Se detiene con `./container/tunnel.sh --stop`.
 

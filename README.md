@@ -170,7 +170,7 @@ Detén el túnel cuando termines:
 Cómo funciona:
 
 - Crea el contenedor `sensornode-tunnel` con la imagen
-  `cloudflare/cloudflared:latest`.
+  `docker.io/cloudflare/cloudflared:latest`.
 - Usa `--network host` para llegar a `http://127.0.0.1:8080` en Linux/Raspberry Pi.
 - Ejecuta `cloudflared tunnel --no-autoupdate --url ...`, que genera una URL
   `*.trycloudflare.com` sin cuenta ni dominio.

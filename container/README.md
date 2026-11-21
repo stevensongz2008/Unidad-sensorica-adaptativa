@@ -8,7 +8,7 @@ ESP32 ── POST /api/readings ──►  FastAPI + SQLite  ◄── GET /api/
                                       └── sirve web/ en / (mismo origen)
 ```
 
-- Imagen multi-arquitectura: `python:3.12-slim` existe para **amd64** (PC) y **arm64**
+- Imagen multi-arquitectura: `docker.io/library/python:3.12-slim` existe para **amd64** (PC) y **arm64**
   (Raspberry Pi 4).
 - Puerto: **8080**.
 - Datos: volumen `sensornode-data` → `/data/sensornode.db`.
@@ -56,7 +56,7 @@ cd container
 ```
 
 El script crea un contenedor auxiliar `sensornode-tunnel` con
-`cloudflare/cloudflared:latest`, espera la URL y la imprime:
+`docker.io/cloudflare/cloudflared:latest`, espera la URL y la imprime:
 
 ```text
 ==> URL pública: https://palabras-aleatorias.trycloudflare.com
@@ -243,7 +243,8 @@ sudo systemctl restart sensornode-web.service   # o podman restart
 | ------- | -------- |
 | `port 8080 is already in use` | Otro servicio usa 8080; cambia `-p 8080:8080` por otro puerto |
 | `/health` responde pero la web no conecta | Abre la página en el mismo host/puerto y revisa el registro de la web |
-| `podman build` falla en la Pi | Comprueba Internet, `python:3.12-slim` arm64 y espacio en disco |
+| `podman build` falla en la Pi | Comprueba Internet, `docker.io/library/python:3.12-slim` arm64 y espacio en disco |
 | No arranca tras reiniciar | Usa Quadlet/systemd; `--restart` por sí solo no arranca tras un boot |
 | La API no recibe del ESP32 | SSID/contraseña/URL en la app, `status` del firmware y `podman logs` |
 | La URL `trycloudflare.com` no abre | Prueba desde otra red o con DNS `1.1.1.1`; AdGuard/Pi-hole pueden bloquearla |
+| `short-name ... did not resolve` | Podman sin registros de búsqueda. Usa nombres completos (`docker.io/...`); el script ya lo hace. También puedes añadir `unqualified-search-registries = ["docker.io"]` en `/etc/containers/registries.conf` |

@@ -1,6 +1,7 @@
 # SensorNode RS — API + dashboard web
 # Multi-arquitectura: python:3.12-slim existe para amd64 y arm64.
-FROM python:3.12-slim
+# Nombre completo para que Podman no dependa de unqualified-search-registries.
+FROM docker.io/library/python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
