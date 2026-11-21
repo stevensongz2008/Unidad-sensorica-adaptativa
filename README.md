@@ -1,6 +1,6 @@
 # SensorNode RS — Unidad Sensorial ESP32 + App en Rust + Servidor Raspberry Pi
 
-Sistema modular de telemetría ambiental y de gases basado en **ESP32**, una **aplicación ejecutable de escritorio escrita en Rust** para configuración y enlace local, y un **servidor en Raspberry Pi 4** expuesto de forma segura a Internet mediante **Cloudflare Tunnel** para visualizar gráficas en tiempo real desde un dashboard web.
+Sistema modular de telemetría ambiental y de gases basado en **ESP32**, una **aplicación ejecutable de escritorio escrita en Rust** para configuración y enlace local, y un **servidor en Raspberry Pi 4** que puede publicarse en Internet mediante **Cloudflare Tunnel** para visualizar gráficas en tiempo real desde un dashboard web.
 
 ---
 
@@ -23,9 +23,9 @@ El sistema separa la **configuración y transporte local** (en tu equipo) del **
 │ • Config Wi-Fi y BLE │  │  • Sirve el dashboard web           │
 │ • Dashboard + CSV    │◄─┼─ GET /api/readings (modo Wi-Fi)     │
 └──────────────────────┘  └──────────────┬───────────────────────┘
-                                          │ Cloudflare Tunnel (pendiente)
+                                          │ Cloudflare Tunnel (opcional)
                                           ▼
-                                  https://<subdominio>
+                              https://<aleatorio>.trycloudflare.com
 ```
 
 ---
@@ -38,7 +38,7 @@ El sistema separa la **configuración y transporte local** (en tu equipo) del **
 | Firmware ESP32 (C++ / arduino-cli) | ✅ v0.2 compilado — DHT22 + MQ, serie + BLE NUS + Wi-Fi HTTP, NVS · **sin probar en hardware** |
 | Servidor Raspberry Pi (ingesta + DB) | ✅ v0.2 — FastAPI + SQLite en contenedor Podman; desplegado en la Pi 4 (puerto 8080) |
 | Dashboard web | ✅ v0.2 — misma estética que la app, demo explícita y API en el mismo origen |
-| Cloudflare Tunnel | ⬜ pendiente |
+| Cloudflare Tunnel | ✅ v0.2 — Quick Tunnel opcional; URL temporal impresa en la terminal (sin autenticación) |
 
 Todo lo marcado ✅ está implementado y probado en la medida indicada; lo marcado ⬜ no existe todavía.
 
@@ -124,6 +124,7 @@ multi-arquitectura (amd64/arm64):
 ```bash
 cd container
 ./run.sh                 # Linux (Podman o Docker)
+./run.sh --tunnel        # servidor + URL pública temporal de Cloudflare
 # Windows PowerShell:
 # .\run.ps1
 # o: docker compose up -d --build / podman compose up -d --build
@@ -132,6 +133,69 @@ cd container
 Abrir `http://localhost:8080` (o `http://192.168.1.174:8080` en la LAN). La web
 detecta la API local y empieza a leer. Detalle de variables, volumen, despliegue en
 la Pi y seguridad en [`container/README.md`](container/README.md).
+
+### URL pública gratis con Cloudflare Tunnel
+
+Para ver el dashboard fuera de la LAN sin abrir puertos ni contratar un dominio,
+`container/tunnel.sh` levanta un **Quick Tunnel** de Cloudflare (TryCloudflare) en un
+contenedor auxiliar y extrae la URL de los logs.
+
+```bash
+cd container
+./run.sh --tunnel        # construye/arranca el servidor y luego el túnel
+# o, si el servidor ya está corriendo:
+./tunnel.sh
+```
+
+Salida esperada:
+
+```text
+==> URL pública: https://palabras-aleatorias.trycloudflare.com
+    Dashboard:   https://palabras-aleatorias.trycloudflare.com/
+    Health:      https://palabras-aleatorias.trycloudflare.com/health
+```
+
+Comprueba desde otra red:
+
+```bash
+curl https://palabras-aleatorias.trycloudflare.com/health
+```
+
+Detén el túnel cuando termines:
+
+```bash
+./tunnel.sh --stop
+```
+
+Cómo funciona:
+
+- Crea el contenedor `sensornode-tunnel` con la imagen
+  `cloudflare/cloudflared:latest`.
+- Usa `--network host` para llegar a `http://127.0.0.1:8080` en Linux/Raspberry Pi.
+- Ejecuta `cloudflared tunnel --no-autoupdate --url ...`, que genera una URL
+  `*.trycloudflare.com` sin cuenta ni dominio.
+- El script espera hasta 40 s, lee `podman/docker logs` y muestra la primera URL.
+- No cambia la URL del ESP32: el firmware sigue publicando a la IP de la LAN.
+
+El túnel se validó con `cloudflared 2026.11.1` contra un servidor dummy local: la
+URL pública respondió desde Internet. En esta red el DNS local no resolvió el
+subdominio; con DNS `1.1.1.1` sí.
+
+Limitaciones y seguridad:
+
+- La URL es **temporal**: cambia si se reinicia el túnel; vuelve a ejecutar
+  `./tunnel.sh` para obtener la nueva.
+- **No tiene autenticación**: cualquiera con el enlace puede ver el dashboard y leer
+  la API. Úsalo solo para una demo o una revisión puntual.
+- No publiques datos reales ni dejes el túnel abierto de forma permanente.
+- Para una URL fija y protegida, usa un **túnel con nombre** de Cloudflare, un dominio
+  propio y **Cloudflare Access**. Ese flujo requiere una cuenta de Cloudflare.
+- El script está pensado para **Linux/Raspberry Pi**. En Windows/macOS con Docker
+  Desktop, `--network host` no está disponible: ejecuta el túnel a mano con
+  `--url http://host.docker.internal:8080` y sin `--network host`.
+- Si la URL no resuelve desde la misma LAN, prueba desde otra red o con DNS
+  `1.1.1.1`. Algunos filtros DNS (AdGuard, Pi-hole) bloquean o retrasan
+  `trycloudflare.com`, aunque el túnel ya esté conectado.
 
 ---
 

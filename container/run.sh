@@ -5,6 +5,23 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+TUNNEL=0
+for arg in "$@"; do
+  case "$arg" in
+    --tunnel) TUNNEL=1 ;;
+    -h|--help)
+      echo "Uso: ./run.sh [--tunnel]"
+      echo "  --tunnel  inicia el servidor y publica una URL temporal de Cloudflare"
+      exit 0
+      ;;
+    *)
+      echo "Opción desconocida: $arg" >&2
+      echo "Uso: ./run.sh [--tunnel]" >&2
+      exit 2
+      ;;
+  esac
+done
+
 ENGINE="${ENGINE:-}"
 if [ -z "$ENGINE" ]; then
   if command -v podman >/dev/null 2>&1; then ENGINE=podman
@@ -37,3 +54,7 @@ fi
 
 echo "==> Listo: http://localhost:8080"
 echo "    Logs: $ENGINE logs -f sensornode-web"
+
+if [ "$TUNNEL" = 1 ]; then
+  "$ROOT/container/tunnel.sh"
+fi

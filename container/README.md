@@ -44,6 +44,40 @@ docker compose up -d --build     # Docker + Compose v2
 En Windows los volúmenes con nombre viven dentro del motor (WSL2/Hyper-V); no hay
 rutas de host que configurar.
 
+## URL pública temporal (Cloudflare Quick Tunnel)
+
+Para mostrar el dashboard fuera de la LAN sin abrir el 8080 a Internet:
+
+```bash
+cd container
+./run.sh --tunnel      # servidor + túnel
+# o, con el servidor ya corriendo:
+./tunnel.sh
+```
+
+El script crea un contenedor auxiliar `sensornode-tunnel` con
+`cloudflare/cloudflared:latest`, espera la URL y la imprime:
+
+```text
+==> URL pública: https://palabras-aleatorias.trycloudflare.com
+```
+
+Detenerlo:
+
+```bash
+./tunnel.sh --stop
+```
+
+- Requiere Podman/Docker con salida a Internet y el puerto 8080 publicado en el host.
+- En Linux/Raspberry Pi usa `--network host` para llegar a `http://127.0.0.1:8080`.
+- En Windows/macOS el script no aplica tal cual; usa Docker Desktop con
+  `--url http://host.docker.internal:8080` y sin `--network host`.
+- Si la URL no resuelve en la LAN, prueba desde otra red o con DNS `1.1.1.1`:
+  AdGuard/Pi-hole pueden bloquear o retrasar `trycloudflare.com`.
+- La URL es temporal, sin autenticación y sin SLA. No expongas datos reales; para
+  producción usa un túnel con nombre y Cloudflare Access.
+- El ESP32 no cambia: sigue publicando a la URL de la LAN.
+
 ## Raspberry Pi 4 con Podman
 
 Requisitos: Debian/Raspberry Pi OS de 64 bits, Podman y acceso a Internet para
@@ -197,8 +231,9 @@ sudo systemctl restart sensornode-web.service   # o podman restart
 - Sin autenticación ni TLS: úsalo solo en una LAN de confianza.
 - La web y la API comparten origen; no se necesita abrir CORS para el navegador.
   La API permite CORS `*` para clientes de desarrollo.
-- No publiques el puerto 8080 directamente en Internet. El diseño previsto usa
-  Cloudflare Tunnel/VPN y autenticación.
+- No publiques el puerto 8080 directamente en Internet. Usa Cloudflare Tunnel/VPN y
+  autenticación. El Quick Tunnel de `tunnel.sh` es para demos: es temporal y no tiene
+  autenticación.
 - La contraseña Wi-Fi del ESP32 se configura desde la app de escritorio; no se
   guarda en este contenedor.
 
@@ -211,3 +246,4 @@ sudo systemctl restart sensornode-web.service   # o podman restart
 | `podman build` falla en la Pi | Comprueba Internet, `python:3.12-slim` arm64 y espacio en disco |
 | No arranca tras reiniciar | Usa Quadlet/systemd; `--restart` por sí solo no arranca tras un boot |
 | La API no recibe del ESP32 | SSID/contraseña/URL en la app, `status` del firmware y `podman logs` |
+| La URL `trycloudflare.com` no abre | Prueba desde otra red o con DNS `1.1.1.1`; AdGuard/Pi-hole pueden bloquearla |

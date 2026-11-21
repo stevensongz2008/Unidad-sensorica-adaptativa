@@ -25,6 +25,7 @@ cargo run --release -p sensornode-rs
 ./scripts/build-firmware.sh                    # dist/firmware/ (arduino-cli)
 ./scripts/flash-firmware.sh /dev/ttyUSB0       # compila, flashea, monitor 115200
 cd container && ./run.sh                       # Podman (preferido) o Docker, puerto 8080
+cd container && ./run.sh --tunnel              # servidor + URL temporal de Cloudflare
 cd web && python3 -m http.server 8080          # preview estático
 ```
 
@@ -78,6 +79,10 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
   sin fijar permisos; no repitas esa garantía.
 - **Seguridad del servidor**: sin autenticación ni TLS, pensado para LAN; CORS `*` es
   intencional para clientes de desarrollo. No publiques el 8080 a Internet.
+- **Cloudflare Quick Tunnel**: `container/tunnel.sh` crea `sensornode-tunnel` con
+  `cloudflare/cloudflared:latest`, `--network host` e imprime una URL temporal
+  `*.trycloudflare.com`. No tiene autenticación; no lo dejes expuesto ni publiques
+  datos reales. Se detiene con `./container/tunnel.sh --stop`.
 
 ## Flujo de trabajo
 
