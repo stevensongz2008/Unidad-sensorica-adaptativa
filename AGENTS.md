@@ -8,11 +8,11 @@ están en español; mantén ese idioma en docs, mensajes y commits.
 
 | Ruta | Qué es |
 | --- | --- |
-| `app/` | Único miembro del workspace Cargo; binario `sensornode-rs` (UI egui, enlaces serie/BLE/Wi-Fi, CSV). |
+| `app/` | Único miembro del workspace Cargo; binario `sensornode-rs`. Casi toda la UI y el estado están en `main.rs` (~1.9k líneas, cinco vistas); `theme.rs` = paleta, `charts.rs` = gráficos con el painter, `serial.rs` = parser del protocolo, `api.rs` = cliente HTTP, `ble.rs` = enlace BLE. |
 | `firmware/sensornode/` | Sketch Arduino C++ (arduino-cli). `build/` es artefacto ignorado. |
 | `firmware/releases/v0.2.0/` | Binarios compilados **versionados en git**; no se regeneran solos. |
-| `container/` | `app.py` (FastAPI + SQLite) + Dockerfile/compose/systemd; sirve `web/` en `/`. |
-| `web/` | Frontend estático sin build. Se copia dentro de la imagen. |
+| `container/` | `app.py` (FastAPI + SQLite) + Dockerfile/compose/systemd/tunnel; sirve `web/` en `/`. |
+| `web/` | Frontend estático sin build ni bundler. Se copia dentro de la imagen. |
 | `docs/protocolo-serie.md` | Contrato de cable/JSON/comandos. Fuente de verdad del protocolo. |
 
 ## Comandos
@@ -20,16 +20,21 @@ están en español; mantén ese idioma en docs, mensajes y commits.
 ```bash
 cargo test -p sensornode-rs                    # 14 tests, solo la app
 cargo test -p sensornode-rs config_antigua     # filtrar por nombre
+cargo build --release -p sensornode-rs         # binario en target/release/
 cargo run --release -p sensornode-rs
 ./scripts/package.sh                           # dist/*.tar.gz + sha256
 ./scripts/build-firmware.sh                    # dist/firmware/ (arduino-cli)
 ./scripts/flash-firmware.sh /dev/ttyUSB0       # compila, flashea, monitor 115200
 cd container && ./run.sh                       # Podman (preferido) o Docker, puerto 8080
+ENGINE=docker ./container/run.sh               # fuerza el motor
 cd container && ./run.sh --tunnel              # servidor + URL temporal de Cloudflare
+./container/tunnel.sh --stop                   # detiene el túnel
 cd web && python3 -m http.server 8080          # preview estático
 ```
 
 `container/`, `web/` y el firmware no tienen tests automatizados: verifícalos a mano.
+No hay rustfmt/clippy ni CI de tests: `.github/workflows/release.yml` solo compila y
+publica con tags `v*`. La única verificación ejecutable es `cargo test`.
 El test `lee_de_un_servidor_http_real` levanta un `TcpListener` local; no usa red externa.
 En Linux, compilar exige `pkg-config libudev-dev libdbus-1-dev libxkbcommon-dev
 libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
@@ -56,12 +61,30 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
 - **Duplicación deliberada**: pines (DHT 4, MQ A0 34, MQ DO 25), intervalo 5000 ms, URL
   `http://192.168.1.174:8080` y nombre BLE `SensorNode-RS` viven en `app/src/config.rs` y
   `firmware/sensornode/settings.h`. Los colores nacen en `app/src/theme.rs` y se replican
-  a mano en `web/styles.css`. Cambiar uno exige tocar el otro. El intervalo válido es
-  **2000–600000 ms**; app y web lo acotan y el firmware lo valida.
+  a mano en `web/styles.css` (hoy coinciden, pero nadie los sincroniza). Cambiar un valor
+  exige tocar ambos lados. El intervalo de muestreo
+  válido es **2000–600000 ms** y lo acotan app y firmware; en la web `intervalMs` es solo
+  la cadencia de sondeo (mín. 2000 ms), no la del ESP32.
 - **La versión está repartida**: `Cargo.toml`, `container/app.py`, `settings.h`
   (`FW_VERSION`), tag `sensornode-web:0.2` en `run.sh`/`run.ps1`/`compose.yaml`/systemd,
-  `web/index.html` (`?v=0.2.0`) y READMEs. `package.sh` y el workflow leen `Cargo.toml`;
-  los demás son literales. Al subir versión, búscalos todos.
+  `web/index.html` (footer y `?v=` de `styles.css`/`app.js`) y READMEs. `package.sh` y el
+  workflow leen `Cargo.toml`; los demás son literales. Al subir versión, búscalos todos.
+  Ya hay deriva: el `?v=` de la web va por su cuenta (hoy **0.3.1**) y el resto en 0.2.0;
+  súbelo al tocar CSS/JS o el navegador seguirá sirviendo los assets cacheados.
+- **El contrato JSON vive en cuatro sitios**: el firmware lo emite
+  (`protocol.cpp`), `app/src/serial.rs` lo parsea con `serde(alias=…)`,
+  `container/app.py::normalize` acepta los alias (`temp`/`t`, `hum`/`h`,
+  `gas`/`mq_a0`…) y `web/app.js` repite los mismos alias. Añadir o renombrar un campo
+  exige tocar los cuatro; `docs/protocolo-serie.md` manda.
+- **Respuesta de la API**: `GET /api/readings` devuelve `{"readings": [...], "count": n}`
+  (la web acepta también un array pelado) y `since` va en **ms**. La retención borra las
+  filas más viejas al superar `SENSORNODE_MAX_ROWS` (200 000 por defecto; solo
+  `compose.yaml` lo fija, `run.sh` y la unidad systemd usan el default); no asumas
+  historial completo.
+- **La web no es 100 % offline**: `index.html` carga Roboto Flex desde
+  `fonts.googleapis.com`. Sin red cae a la pila del sistema y el diseño cambia; no la
+  presentes como "sin dependencias". El CSS usa `@layer` y `color-mix(in oklch, …)`
+  (navegadores modernos).
 - **Firmware**: exige FQBN `esp32:esp32:esp32:PartitionScheme=huge_app` (Wi-Fi+BLE+HTTP
   no caben en la partición por defecto). ADC solo en GPIO 32–39 (ADC1) si hay Wi-Fi.
   **Compila pero nunca se ha flasheado/probado con hardware**: no afirmes que funciona en
@@ -83,6 +106,20 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
   `docker.io/cloudflare/cloudflared:latest`, `--network host` e imprime una URL temporal
   `*.trycloudflare.com`. No tiene autenticación; no lo dejes expuesto ni publiques
   datos reales. Se detiene con `./container/tunnel.sh --stop`.
+
+## UI y movimiento
+
+- La app usa tokens y componentes propios en `app/src/theme.rs` (roles MD3:
+  `primary()`, `surface_container()`, `outline_variant()`, radios `R_*`, `H_CONTROL`,
+  `MOTION_FAST/MOTION/MOTION_SLOW`). No metas hex ni radios sueltos en `main.rs`.
+- Anima con `ui.ctx().animate_bool_with_time` / `animate_value_with_time` y `theme::mix`;
+  el revelado del gráfico usa `TrendData::reveal`.
+- El contenido se centra y limita a 1560 px (Panel) o 1120 px (formularios) en `update`;
+  las vistas nuevas pasan por `view_body`.
+- La web anima en el bloque final de `web/styles.css` y con `tweenNumber`/`reveal` en
+  `web/app.js`. Respeta `prefers-reduced-motion`; no añadas movimiento sin ese guard.
+- Cambiar un color o una forma en `theme.rs` exige replicarlo a mano en `web/styles.css`
+  (no comparten código).
 
 ## Flujo de trabajo
 

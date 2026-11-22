@@ -8,11 +8,10 @@ mod theme;
 
 use api::ApiLink;
 use ble::BleLink;
-use charts::{ring, sparkline, trend, RingData, TrendData};
+use charts::{bar_spark, ring, sparkline, trend, RingData, TrendData};
 use config::{Config, LinkMode, Server, Theme, MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Pos2,
-    Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
+    self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
 };
 use link::Link;
 use serial::{Event, SerialLink};
@@ -62,6 +61,16 @@ impl Tab {
             Tab::Data => Icon::Table,
         }
     }
+
+    fn index(self) -> usize {
+        match self {
+            Tab::Dashboard => 0,
+            Tab::Config => 1,
+            Tab::Link => 2,
+            Tab::Servers => 3,
+            Tab::Data => 4,
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -106,6 +115,12 @@ struct App {
     metric: Metric,
     log_open: bool,
     started: u64,
+    /// Pestaña y tiempos para la transición de entrada del contenido.
+    last_tab: Tab,
+    page_started: f64,
+    /// Métrica y tiempo para el revelado del gráfico.
+    chart_metric: Metric,
+    chart_started: f64,
 }
 
 impl App {
@@ -129,6 +144,10 @@ impl App {
             metric: Metric::Temp,
             log_open: true,
             started: now_secs(),
+            last_tab: Tab::Dashboard,
+            page_started: -1.0,
+            chart_metric: Metric::Temp,
+            chart_started: -1.0,
         }
     }
 
@@ -341,25 +360,66 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
 
+        let now = ctx.input(|i| i.time);
+        if self.page_started < 0.0 {
+            self.page_started = now;
+        }
+        if self.last_tab != self.tab {
+            self.last_tab = self.tab;
+            self.page_started = now;
+        }
+        let progress = (((now - self.page_started) / 0.30) as f32).clamp(0.0, 1.0);
+        let page = 1.0 - (1.0 - progress).powi(3);
+        if progress < 1.0 {
+            ctx.request_repaint();
+        }
+
         let p = self.palette();
         self.top_bar(ctx, p);
         self.log_panel(ctx, p);
         self.sidebar(ctx, p);
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(Margin {
-                left: 18,
-                right: 18,
-                top: 14,
-                bottom: 14,
+            .frame(Frame::new().fill(p.surface()).inner_margin(Margin {
+                left: 20,
+                right: 20,
+                top: 16,
+                bottom: 16,
             }))
-            .show(ctx, |ui| match self.tab {
-                Tab::Dashboard => self.ui_dashboard(ui, p),
-                Tab::Config => self.ui_config(ui, p),
-                Tab::Link => self.ui_link(ui, p),
-                Tab::Servers => self.ui_servers(ui, p),
-                Tab::Data => self.ui_data(ui, p),
+            .show(ctx, |ui| {
+                // Transición de vista: fundido + desplazamiento de 8 px.
+                let avail = ui.available_width();
+                let max_w = match self.tab {
+                    Tab::Dashboard => 1560.0,
+                    _ => 1120.0,
+                };
+                let width = avail.min(max_w);
+                let pad = ((avail - width) / 2.0).max(0.0);
+                ui.horizontal_top(|ui| {
+                    if pad > 0.5 {
+                        ui.add_space(pad);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.set_opacity(page);
+                        ui.add_space((1.0 - page) * 8.0);
+                        self.view_body(ui, p);
+                    });
+                });
             });
+    }
+}
+
+impl App {
+    /// Cuerpo de la vista activa (separado para aplicar el ancho máximo).
+    fn view_body(&mut self, ui: &mut egui::Ui, p: Palette) {
+        match self.tab {
+            Tab::Dashboard => self.ui_dashboard(ui, p),
+            Tab::Config => self.ui_config(ui, p),
+            Tab::Link => self.ui_link(ui, p),
+            Tab::Servers => self.ui_servers(ui, p),
+            Tab::Data => self.ui_data(ui, p),
+        }
     }
 }
 
@@ -367,9 +427,9 @@ impl App {
     fn top_bar(&mut self, ctx: &egui::Context, p: Palette) {
         egui::TopBottomPanel::top("barra")
             .frame(Frame::new().fill(p.bg).inner_margin(Margin {
-                left: 18,
-                right: 18,
-                top: 10,
+                left: 20,
+                right: 20,
+                top: 12,
                 bottom: 0,
             }))
             .show(ctx, |ui| {
@@ -377,13 +437,13 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new(self.tab.title())
-                                .size(19.0)
+                                .size(23.0)
                                 .strong()
                                 .color(p.text),
                         );
                         ui.label(
                             RichText::new(self.tab.subtitle())
-                                .size(11.0)
+                                .size(12.0)
                                 .color(p.text_muted),
                         );
                     });
@@ -395,14 +455,16 @@ impl App {
                         }
                         theme::pill(ui, &p, &format!("{} muestras", self.readings.len()), None);
                         let (text, dot) = if self.link.is_some() {
-                            ("Enlace activo".to_string(), p.ok)
+                            let pulse =
+                                0.55 + 0.45 * ((ui.input(|i| i.time) * 2.4).sin() as f32).abs();
+                            ("Enlace activo".to_string(), p.ok.gamma_multiply(pulse))
                         } else {
                             ("Sin enlace".to_string(), p.text_faint)
                         };
                         theme::pill(ui, &p, &text, Some(dot));
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.painter().hline(
                     ui.max_rect().x_range(),
                     ui.max_rect().bottom(),
@@ -412,27 +474,31 @@ impl App {
     }
 
     fn log_panel(&mut self, ctx: &egui::Context, p: Palette) {
+        let open = ctx.animate_bool_with_time(
+            egui::Id::new("registro-abierto"),
+            self.log_open,
+            theme::MOTION,
+        );
         egui::TopBottomPanel::bottom("estado")
             .frame(Frame::new().fill(p.bg_alt).inner_margin(Margin {
-                left: 18,
-                right: 18,
+                left: 20,
+                right: 20,
                 top: 2,
-                bottom: 6,
+                bottom: 8,
             }))
             .show(ctx, |ui| {
+                ui.spacing_mut().interact_size.y = 24.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.max_rect().top(),
+                    Stroke::new(1.0_f32, p.border),
+                );
                 ui.horizontal(|ui| {
                     theme::overline(ui, &p, "Registro");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let label = if self.log_open { "Ocultar" } else { "Mostrar" };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(label).size(10.5).color(p.text_muted),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
+                        if theme::link_button(ui, &p, label).clicked() {
                             self.log_open = !self.log_open;
                         }
                         ui.label(
@@ -445,28 +511,42 @@ impl App {
                         }
                     });
                 });
-                if self.log_open {
-                    egui::ScrollArea::vertical()
-                        .max_height(64.0)
-                        .auto_shrink([false, true])
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            if self.log.is_empty() {
-                                ui.label(
-                                    RichText::new("Sin actividad todavía.")
-                                        .size(10.5)
-                                        .color(p.text_faint),
-                                );
-                            }
-                            for line in &self.log {
-                                ui.label(
-                                    RichText::new(line)
-                                        .monospace()
-                                        .size(10.5)
-                                        .color(p.text_muted),
-                                );
-                            }
-                        });
+                if open > 0.01 {
+                    // Pocas líneas: se dibujan sin ScrollArea para que el panel
+                    // se ajuste al contenido. Con muchas, se fija y se ancla abajo.
+                    if self.log.len() <= 6 {
+                        if self.log.is_empty() {
+                            ui.label(
+                                RichText::new("Sin actividad todavía.")
+                                    .size(10.5)
+                                    .color(p.text_faint),
+                            );
+                        }
+                        for line in &self.log {
+                            ui.label(
+                                RichText::new(line)
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(p.text_muted),
+                            );
+                        }
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .max_height(58.0 * open)
+                            .auto_shrink([false, true])
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for line in &self.log {
+                                    ui.label(
+                                        RichText::new(line)
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(p.text_muted),
+                                    );
+                                }
+                            });
+                    }
+                    ui.add_space(4.0);
                 } else {
                     ui.add_space(2.0);
                 }
@@ -476,75 +556,67 @@ impl App {
     fn sidebar(&mut self, ctx: &egui::Context, p: Palette) {
         egui::SidePanel::left("menu")
             .resizable(false)
-            .exact_width(206.0)
+            .exact_width(232.0)
             .frame(Frame::new().fill(p.bg_alt).inner_margin(Margin {
                 left: 14,
                 right: 14,
-                top: 14,
+                top: 18,
                 bottom: 14,
             }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(10), p.accent);
-                    theme::paint_brand(ui.painter(), rect, p.accent_text);
-                    ui.add_space(2.0);
+                        .rect_filled(rect, CornerRadius::same(18), p.primary_container());
+                    theme::paint_brand(ui.painter(), rect, p.primary());
+                    ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new("SensorNode")
-                                .size(15.0)
+                                .size(16.5)
                                 .strong()
                                 .color(p.text),
                         );
                         ui.label(
                             RichText::new("RS · Unidad sensorial")
-                                .size(9.5)
+                                .size(10.0)
                                 .color(p.text_muted),
                         );
                     });
                 });
 
-                ui.add_space(18.0);
+                ui.add_space(22.0);
                 theme::overline(ui, &p, "Navegación");
-                ui.add_space(4.0);
+                ui.add_space(8.0);
 
                 let tabs = [
-                    (Tab::Dashboard, "Panel"),
-                    (Tab::Config, "Configuración"),
-                    (Tab::Link, "Enlace"),
-                    (Tab::Servers, "Servidores"),
-                    (Tab::Data, "Datos"),
+                    Tab::Dashboard,
+                    Tab::Config,
+                    Tab::Link,
+                    Tab::Servers,
+                    Tab::Data,
                 ];
-                for (tab, label) in tabs {
-                    if theme::nav_item(ui, &p, self.tab == tab, tab.icon(), label).clicked() {
-                        self.tab = tab;
-                    }
-                    ui.add_space(2.0);
+                let items = [
+                    (Tab::Dashboard.icon(), "Panel"),
+                    (Tab::Config.icon(), "Configuración"),
+                    (Tab::Link.icon(), "Enlace"),
+                    (Tab::Servers.icon(), "Servidores"),
+                    (Tab::Data.icon(), "Datos"),
+                ];
+                if let Some(i) = theme::nav_list(ui, &p, self.tab.index(), &items) {
+                    self.tab = tabs[i];
                 }
 
                 // Empuja el pie al fondo sin superponerlo a la navegación cuando
                 // la ventana es muy baja (p. ej. mosaico de un WM).
-                ui.add_space((ui.available_height() - 158.0).max(6.0));
+                ui.add_space((ui.available_height() - 198.0).max(6.0));
                 theme::overline(ui, &p, "Apariencia");
                 ui.add_space(6.0);
                 if let Some(t) = theme::theme_toggle(ui, &p, self.cfg.theme) {
                     self.set_theme(t);
                 }
                 ui.add_space(10.0);
-                let w = ui.available_width();
-                if ui
-                    .add_sized(
-                        [w, 32.0],
-                        egui::Button::new(
-                            RichText::new("Guardar en el PC").size(12.0).color(p.text),
-                        )
-                        .fill(p.card)
-                        .stroke(Stroke::new(1.0_f32, p.border))
-                        .corner_radius(CornerRadius::same(9)),
-                    )
-                    .clicked()
-                {
+                if theme::wide_ghost_button(ui, &p, "Guardar en el PC").clicked() {
                     self.notice = Some(match self.cfg.save() {
                         Ok(path) => format!("Guardado en {}", path.display()),
                         Err(e) => e,
@@ -590,7 +662,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new("Resumen de la sesión")
-                                .size(14.0)
+                                .size(17.0)
                                 .strong()
                                 .color(p.text),
                         );
@@ -600,12 +672,12 @@ impl App {
                                 charts::clock(self.started),
                                 self.readings.len()
                             ))
-                            .size(10.5)
+                            .size(11.0)
                             .color(p.text_muted),
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::ghost_button(ui, &p, "Exportar CSV").clicked() {
+                        if theme::primary_button(ui, &p, "Exportar CSV").clicked() {
                             self.save_csv();
                         }
                     });
@@ -704,6 +776,47 @@ impl App {
             )
         };
 
+        // Cifras animadas: cada muestra nueva interpola el valor en lugar de
+        // saltar. `animate_value_with_time` arranca en 0 y llega al objetivo.
+        let temp_txt = temp_last
+            .map(|v| {
+                let a = ui.ctx().animate_value_with_time(
+                    egui::Id::new("kpi-temp"),
+                    v,
+                    theme::MOTION_SLOW,
+                );
+                format!("{a:.1}")
+            })
+            .unwrap_or_else(|| "—".into());
+        let hum_txt = hum_last
+            .map(|v| {
+                let a = ui.ctx().animate_value_with_time(
+                    egui::Id::new("kpi-hum"),
+                    v,
+                    theme::MOTION_SLOW,
+                );
+                format!("{a:.1}")
+            })
+            .unwrap_or_else(|| "—".into());
+        let gas_txt = gas_last
+            .map(|v| {
+                let a = ui.ctx().animate_value_with_time(
+                    egui::Id::new("kpi-gas"),
+                    v,
+                    theme::MOTION_SLOW,
+                );
+                format!("{a:.0}")
+            })
+            .unwrap_or_else(|| "—".into());
+        let count_txt = format!(
+            "{:.0}",
+            ui.ctx().animate_value_with_time(
+                egui::Id::new("kpi-count"),
+                self.readings.len() as f32,
+                theme::MOTION_SLOW
+            )
+        );
+
         let two_rows = ui.available_width() < 860.0;
         if !two_rows {
             ui.columns(4, |cols| {
@@ -712,10 +825,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Temperatura",
-                        value: &fmt_opt(temp_last, 1),
+                        value: &temp_txt,
                         unit: "°C",
                         accent: p.temp,
                         spark: &temp_spark,
+                        bars: false,
                         footnote: &temp_foot,
                     },
                 );
@@ -724,10 +838,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Humedad",
-                        value: &fmt_opt(hum_last, 1),
+                        value: &hum_txt,
                         unit: "%",
                         accent: p.hum,
                         spark: &hum_spark,
+                        bars: false,
                         footnote: &hum_foot,
                     },
                 );
@@ -736,10 +851,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Gas MQ · A0",
-                        value: &fmt_opt(gas_last, 0),
+                        value: &gas_txt,
                         unit: "ADC",
                         accent: p.gas,
                         spark: &gas_spark,
+                        bars: false,
                         footnote: &gas_foot,
                     },
                 );
@@ -748,10 +864,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Muestras",
-                        value: &self.readings.len().to_string(),
+                        value: &count_txt,
                         unit: "lecturas",
                         accent: p.accent,
                         spark: &activity,
+                        bars: true,
                         footnote: &samples_foot,
                     },
                 );
@@ -763,10 +880,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Temperatura",
-                        value: &fmt_opt(temp_last, 1),
+                        value: &temp_txt,
                         unit: "°C",
                         accent: p.temp,
                         spark: &temp_spark,
+                        bars: false,
                         footnote: &temp_foot,
                     },
                 );
@@ -775,10 +893,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Humedad",
-                        value: &fmt_opt(hum_last, 1),
+                        value: &hum_txt,
                         unit: "%",
                         accent: p.hum,
                         spark: &hum_spark,
+                        bars: false,
                         footnote: &hum_foot,
                     },
                 );
@@ -790,10 +909,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Gas MQ · A0",
-                        value: &fmt_opt(gas_last, 0),
+                        value: &gas_txt,
                         unit: "ADC",
                         accent: p.gas,
                         spark: &gas_spark,
+                        bars: false,
                         footnote: &gas_foot,
                     },
                 );
@@ -802,10 +922,11 @@ impl App {
                     p,
                     Kpi {
                         title: "Muestras",
-                        value: &self.readings.len().to_string(),
+                        value: &count_txt,
                         unit: "lecturas",
                         accent: p.accent,
                         spark: &activity,
+                        bars: true,
                         footnote: &samples_foot,
                     },
                 );
@@ -827,18 +948,33 @@ impl App {
             Metric::Gas => (gas, p.gas, "ADC", 0),
         };
 
+        // Al cambiar de métrica, la línea se redibuja de izquierda a derecha.
+        let now = ui.ctx().input(|i| i.time);
+        if self.chart_started < 0.0 {
+            self.chart_started = now;
+        }
+        if self.chart_metric != self.metric {
+            self.chart_metric = self.metric;
+            self.chart_started = now;
+        }
+        let progress = (((now - self.chart_started) / 0.55) as f32).clamp(0.0, 1.0);
+        let reveal = 1.0 - (1.0 - progress).powi(3);
+        if progress < 1.0 {
+            ui.ctx().request_repaint();
+        }
+
         theme::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Tendencia").size(14.0).strong().color(p.text));
+                    ui.label(RichText::new("Tendencia").size(17.0).strong().color(p.text));
                     ui.label(
                         RichText::new(format!(
                             "{} · {} muestras válidas",
                             self.metric.title(),
                             series.len()
                         ))
-                        .size(10.5)
+                        .size(11.0)
                         .color(p.text_muted),
                     );
                 });
@@ -868,6 +1004,7 @@ impl App {
                     decimals,
                     gap_secs: gap,
                     empty: "Sin muestras todavía. Conecta el ESP32 para ver la tendencia.",
+                    reveal,
                 },
             );
 
@@ -916,10 +1053,11 @@ impl App {
         theme::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Ahora").size(14.0).strong().color(p.text));
+                ui.label(RichText::new("Ahora").size(17.0).strong().color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (label, color) = if self.link.is_some() {
-                        ("Enlace activo", p.ok)
+                        let pulse = 0.55 + 0.45 * ((ui.input(|i| i.time) * 2.4).sin() as f32).abs();
+                        ("Enlace activo", p.ok.gamma_multiply(pulse))
                     } else {
                         ("Sin enlace", p.text_faint)
                     };
@@ -934,9 +1072,19 @@ impl App {
                 let size = ((avail - 8.0) / 2.0).clamp(78.0, 124.0);
                 let pad = ((avail - size * 2.0 - 8.0) / 2.0).max(0.0);
                 ui.add_space(pad);
-                let tf = temp_last
+                let temp_anim = temp_last.map(|v| {
+                    ui.ctx().animate_value_with_time(
+                        egui::Id::new("ring-temp"),
+                        v,
+                        theme::MOTION_SLOW,
+                    )
+                });
+                let tf = temp_anim
                     .map(|v| ((v + 10.0) / 55.0).clamp(0.0, 1.0))
                     .unwrap_or(0.0);
+                let temp_val = temp_anim
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "—".into());
                 ring(
                     ui,
                     size,
@@ -944,12 +1092,22 @@ impl App {
                     RingData {
                         fraction: tf,
                         color: p.temp,
-                        value: &fmt_opt(temp_last, 1),
+                        value: &temp_val,
                         unit: "°C",
                         label: "Temperatura",
                     },
                 );
-                let hf = hum_last.map(|v| (v / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+                let hum_anim = hum_last.map(|v| {
+                    ui.ctx().animate_value_with_time(
+                        egui::Id::new("ring-hum"),
+                        v,
+                        theme::MOTION_SLOW,
+                    )
+                });
+                let hf = hum_anim.map(|v| (v / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+                let hum_val = hum_anim
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "—".into());
                 ring(
                     ui,
                     size,
@@ -957,7 +1115,7 @@ impl App {
                     RingData {
                         fraction: hf,
                         color: p.hum,
-                        value: &fmt_opt(hum_last, 1),
+                        value: &hum_val,
                         unit: "%",
                         label: "Humedad",
                     },
@@ -1023,12 +1181,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Últimas muestras")
-                        .size(14.0)
+                        .size(17.0)
                         .strong()
                         .color(p.text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::ghost_button(ui, p, "Ver todo").clicked() {
+                    if theme::text_button(ui, p, "Ver todo").clicked() {
                         self.tab = Tab::Data;
                     }
                 });
@@ -1108,7 +1266,7 @@ impl App {
                     theme::card(&p1).show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(206.0);
-                        ui.label(RichText::new("Pines GPIO").size(14.0).strong().color(p1.text));
+                        ui.label(RichText::new("Pines GPIO").size(17.0).strong().color(p1.text));
                         ui.label(
                             RichText::new("Deben coincidir con el cableado del firmware.")
                                 .size(10.5)
@@ -1155,7 +1313,7 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(206.0);
                         ui.label(
-                            RichText::new("Muestreo").size(14.0).strong().color(p2.text),
+                            RichText::new("Muestreo").size(17.0).strong().color(p2.text),
                         );
                         ui.label(
                             RichText::new("Intervalo entre lecturas del ESP32.")
@@ -1191,7 +1349,7 @@ impl App {
                                     self.send_config();
                                 }
                             });
-                            if theme::ghost_button(ui, &p2, "Ver JSON").clicked() {
+                            if theme::tonal_button(ui, &p2, "Ver JSON").clicked() {
                                 self.notice = Some(self.cfg.to_device_payload());
                             }
                         });
@@ -1216,7 +1374,7 @@ impl App {
                 ui.add_space(12.0);
                 theme::card(&p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Notas de cableado").size(14.0).strong().color(p.text));
+                    ui.label(RichText::new("Notas de cableado").size(17.0).strong().color(p.text));
                     ui.add_space(6.0);
                     for note in [
                         "DHT22 necesita pull-up de 4.7 kΩ a 3V3.",
@@ -1245,7 +1403,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new("Modo de enlace")
-                            .size(14.0)
+                            .size(17.0)
                             .strong()
                             .color(p.text),
                     );
@@ -1256,7 +1414,7 @@ impl App {
                     );
                     ui.add_space(10.0);
                     ui.columns(3, |cols| {
-                        if mode_card(
+                        if theme::mode_card(
                             &mut cols[0],
                             &p,
                             self.cfg.link == LinkMode::Cable,
@@ -1268,7 +1426,7 @@ impl App {
                         {
                             self.cfg.link = LinkMode::Cable;
                         }
-                        if mode_card(
+                        if theme::mode_card(
                             &mut cols[1],
                             &p,
                             self.cfg.link == LinkMode::Ble,
@@ -1280,7 +1438,7 @@ impl App {
                         {
                             self.cfg.link = LinkMode::Ble;
                         }
-                        if mode_card(
+                        if theme::mode_card(
                             &mut cols[2],
                             &p,
                             self.cfg.link == LinkMode::Wifi,
@@ -1305,7 +1463,7 @@ impl App {
                                     "Enlace serie · {}",
                                     self.cfg.link.label()
                                 ))
-                                .size(14.0)
+                                .size(17.0)
                                 .strong()
                                 .color(p.text),
                             );
@@ -1388,7 +1546,7 @@ impl App {
                         }
                         LinkMode::Ble => {
                             ui.label(
-                                RichText::new("Bluetooth LE").size(14.0).strong().color(p.text),
+                                RichText::new("Bluetooth LE").size(17.0).strong().color(p.text),
                             );
                             ui.label(
                                 RichText::new(
@@ -1453,7 +1611,7 @@ impl App {
                             });
                         }
                         LinkMode::Wifi => {
-                            ui.label(RichText::new("Wi-Fi").size(14.0).strong().color(p.text));
+                            ui.label(RichText::new("Wi-Fi").size(17.0).strong().color(p.text));
                             ui.label(
                                 RichText::new(
                                     "El ESP32 se conecta a la red y publica cada muestra en la API; la app lee /api/readings.",
@@ -1551,7 +1709,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new("Servidores de destino")
-                        .size(15.0)
+                        .size(18.0)
                         .strong()
                         .color(p.text),
                 );
@@ -1653,7 +1811,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.label(
                     RichText::new("Muestras recibidas")
-                        .size(15.0)
+                        .size(18.0)
                         .strong()
                         .color(p.text),
                 );
@@ -1670,7 +1828,7 @@ impl App {
                 if theme::danger_button(ui, &p, "Limpiar").clicked() {
                     self.readings.clear();
                 }
-                if theme::ghost_button(ui, &p, "Exportar CSV").clicked() {
+                if theme::primary_button(ui, &p, "Exportar CSV").clicked() {
                     self.save_csv();
                 }
             });
@@ -1684,7 +1842,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(
                         RichText::new("Sin datos")
-                            .size(14.0)
+                            .size(17.0)
                             .strong()
                             .color(p.text_muted),
                     );
@@ -1775,6 +1933,8 @@ struct Kpi<'a> {
     unit: &'a str,
     accent: Color32,
     spark: &'a [f32],
+    /// Dibuja barras (actividad) en lugar de una línea.
+    bars: bool,
     footnote: &'a str,
 }
 
@@ -1782,21 +1942,28 @@ fn kpi_card(ui: &mut egui::Ui, p: &Palette, k: Kpi<'_>) {
     theme::card(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(k.title).size(11.5).color(p.text_muted));
+            ui.label(RichText::new(k.title).size(12.0).color(p.text_muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                // Punto de dato con halo, como `.dot` de la web.
+                ui.painter()
+                    .circle_filled(rect.center(), 6.5, k.accent.gamma_multiply(0.14));
                 ui.painter().circle_filled(rect.center(), 3.5, k.accent);
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new(k.value).size(26.0).color(p.text));
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.label(RichText::new(k.value).size(30.0).color(p.text));
             ui.label(RichText::new(k.unit).size(11.5).color(p.text_muted));
         });
-        ui.label(RichText::new(k.footnote).size(10.0).color(p.text_faint));
-        ui.add_space(6.0);
-        sparkline(ui, 34.0, p, k.spark, k.accent);
+        ui.label(RichText::new(k.footnote).size(10.5).color(p.text_faint));
+        ui.add_space(8.0);
+        if k.bars {
+            bar_spark(ui, 36.0, p, k.spark, k.accent);
+        } else {
+            sparkline(ui, 36.0, p, k.spark, k.accent);
+        }
     });
 }
 
@@ -1807,87 +1974,6 @@ fn field(ui: &mut egui::Ui, p: &Palette, label: &str, value: impl FnOnce(&mut eg
             value(ui);
         });
     });
-}
-
-fn mode_card(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    selected: bool,
-    title: &str,
-    subtitle: &str,
-    badge: &str,
-) -> egui::Response {
-    let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 86.0), Sense::click());
-    let painter = ui.painter();
-    let (bg, border) = if selected {
-        (p.accent_soft, p.accent)
-    } else if resp.hovered() {
-        (p.hover, p.border_strong)
-    } else {
-        (p.card_alt, p.border)
-    };
-    painter.rect_filled(rect, CornerRadius::same(12), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(12),
-        Stroke::new(if selected { 1.5_f32 } else { 1.0_f32 }, border),
-        StrokeKind::Inside,
-    );
-
-    let dot = Pos2::new(rect.left() + 18.0, rect.top() + 22.0);
-    painter.circle_stroke(
-        dot,
-        6.0,
-        Stroke::new(1.5_f32, if selected { p.accent } else { p.border_strong }),
-    );
-    if selected {
-        painter.circle_filled(dot, 3.0, p.accent);
-    }
-    painter.text(
-        Pos2::new(rect.left() + 32.0, rect.top() + 22.0),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::new(13.0, FontFamily::Proportional),
-        p.text,
-    );
-    painter.text(
-        Pos2::new(rect.left() + 14.0, rect.top() + 44.0),
-        Align2::LEFT_TOP,
-        subtitle,
-        FontId::new(10.5, FontFamily::Proportional),
-        p.text_muted,
-    );
-
-    if !badge.is_empty() {
-        let galley = painter.layout_no_wrap(
-            badge.to_owned(),
-            FontId::new(9.5, FontFamily::Proportional),
-            p.text_faint,
-        );
-        let bw = galley.size().x + 14.0;
-        let br = Rect::from_min_size(
-            Pos2::new(rect.right() - bw - 10.0, rect.bottom() - 24.0),
-            Vec2::new(bw, 16.0),
-        );
-        painter.rect_filled(br, CornerRadius::same(8), p.card);
-        painter.rect_stroke(
-            br,
-            CornerRadius::same(8),
-            Stroke::new(1.0_f32, p.border),
-            StrokeKind::Inside,
-        );
-        painter.galley(
-            Pos2::new(br.left() + 7.0, br.center().y - galley.size().y / 2.0),
-            galley,
-            p.text_faint,
-        );
-    }
-
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
 }
 
 fn stats(points: &[(u64, f32)]) -> Option<(f32, f32, f32)> {

@@ -75,12 +75,12 @@ pub fn sparkline(ui: &mut Ui, height: f32, p: &Palette, values: &[f32], color: C
     let painter = ui.painter();
 
     if values.len() < 2 {
-        painter.line_segment(
-            [
-                Pos2::new(rect.left(), rect.center().y),
-                Pos2::new(rect.right(), rect.center().y),
-            ],
-            Stroke::new(1.0_f32, p.grid),
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "sin serie",
+            FontId::new(9.5, FontFamily::Proportional),
+            p.text_faint.gamma_multiply(0.8),
         );
         return;
     }
@@ -118,6 +118,47 @@ pub fn sparkline(ui: &mut Ui, height: f32, p: &Palette, values: &[f32], color: C
 }
 
 // ---------------------------------------------------------------------------
+// Barras de actividad
+// ---------------------------------------------------------------------------
+
+/// Mini gráfico de barras para actividad (conteos por intervalo).
+pub fn bar_spark(ui: &mut Ui, height: f32, p: &Palette, values: &[f32], color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    if rect.width() < 8.0 || rect.height() < 6.0 {
+        return;
+    }
+    let painter = ui.painter();
+    if values.is_empty() {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "sin serie",
+            FontId::new(9.5, FontFamily::Proportional),
+            p.text_faint.gamma_multiply(0.8),
+        );
+        return;
+    }
+    let max = values.iter().copied().fold(0.0_f32, f32::max).max(1.0);
+    let n = values.len();
+    let gap = (rect.width() / n as f32 * 0.24).clamp(1.0, 3.0);
+    let bw = ((rect.width() - gap * (n.saturating_sub(1)) as f32) / n as f32).max(1.0);
+    for (i, v) in values.iter().enumerate() {
+        let ratio = (v / max).clamp(0.0, 1.0);
+        let h = (ratio * rect.height()).max(2.0);
+        let x = rect.left() + i as f32 * (bw + gap);
+        let bar = Rect::from_min_max(
+            Pos2::new(x, rect.bottom() - h),
+            Pos2::new(x + bw, rect.bottom()),
+        );
+        painter.rect_filled(
+            bar,
+            CornerRadius::same(2),
+            color.gamma_multiply(0.30 + 0.65 * ratio),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Gráfico de tendencia con ejes
 // ---------------------------------------------------------------------------
 
@@ -129,6 +170,8 @@ pub struct TrendData<'a> {
     /// Segundos sin datos a partir de los cuales se abre un hueco.
     pub gap_secs: u64,
     pub empty: &'a str,
+    /// 0..1: revela la serie de izquierda a derecha (animación de entrada).
+    pub reveal: f32,
 }
 
 pub fn trend(ui: &mut Ui, height: f32, p: &Palette, d: TrendData<'_>) -> Response {
@@ -175,6 +218,11 @@ pub fn trend(ui: &mut Ui, height: f32, p: &Palette, d: TrendData<'_>) -> Respons
     let t0 = d.points.first().map(|p| p.0).unwrap_or(0);
     let t1 = d.points.last().map(|p| p.0).unwrap_or(t0 + 1);
     let t_span = (t1.saturating_sub(t0)).max(1) as f32;
+
+    // Revelado progresivo: la escala se calcula con la serie completa para que
+    // el eje no baile mientras la línea se dibuja de izquierda a derecha.
+    let visible = ((d.points.len() as f32) * d.reveal.clamp(0.0, 1.0)).ceil() as usize;
+    let shown = &d.points[..visible.min(d.points.len())];
 
     let y_of = |v: f32| plot.bottom() - (v - lo) / (hi - lo) * plot.height();
     let x_of = |ts: u64| plot.left() + (ts.saturating_sub(t0) as f32 / t_span) * plot.width();
@@ -223,7 +271,10 @@ pub fn trend(ui: &mut Ui, height: f32, p: &Palette, d: TrendData<'_>) -> Respons
     );
 
     // Serie decimada y partida en segmentos cuando hay huecos reales.
-    let points = decimate(d.points, MAX_POINTS);
+    if shown.len() < 2 {
+        return response;
+    }
+    let points = decimate(shown, MAX_POINTS);
     let mut segments: Vec<Vec<Pos2>> = Vec::new();
     let mut current: Vec<Pos2> = Vec::new();
     let mut prev_ts: Option<u64> = None;

@@ -42,6 +42,8 @@
   let toastTimer = 0;
   let confirmResolve = null;
   let resizeRaf = 0;
+  let trendAnimatedMetric = null;
+  const numberRafs = new WeakMap();
 
   // ── Utilidades ────────────────────────────────────────────────────────
 
@@ -95,6 +97,47 @@
       minimumFractionDigits: decimals,
       maximumFractionDigits: decimals,
     });
+  }
+
+  const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /** Interpola una cifra KPI en ~520 ms en lugar de saltar al nuevo valor. */
+  function tweenNumber(node, target, decimals = 0) {
+    if (!node) return;
+    const pending = numberRafs.get(node);
+    if (pending) cancelAnimationFrame(pending);
+
+    if (target === null || target === undefined || !Number.isFinite(Number(target))) {
+      numberRafs.delete(node);
+      node.dataset.value = '';
+      node.textContent = '—';
+      return;
+    }
+
+    const to = Number(target);
+    const stored = node.dataset.value;
+    const from = stored === '' || stored === undefined ? 0 : Number(stored);
+    if (reduceMotion() || !Number.isFinite(from) || Math.abs(to - from) < 1e-9) {
+      node.textContent = fmt(to, decimals);
+      node.dataset.value = String(to);
+      return;
+    }
+
+    const started = performance.now();
+    const duration = 520;
+    const tick = (now) => {
+      const t = clamp((now - started) / duration, 0, 1);
+      const eased = 1 - Math.pow(1 - t, 3);
+      node.textContent = fmt(from + (to - from) * eased, decimals);
+      if (t < 1) {
+        numberRafs.set(node, requestAnimationFrame(tick));
+      } else {
+        node.textContent = fmt(to, decimals);
+        node.dataset.value = String(to);
+        numberRafs.delete(node);
+      }
+    };
+    numberRafs.set(node, requestAnimationFrame(tick));
   }
 
   function icon(name) {
@@ -409,9 +452,9 @@
     el('kpiGas').closest('.metric-card').classList.toggle('is-empty', currentGas === null);
 
     // “Ahora” refleja la última muestra, no un valor válido antiguo.
-    el('kpiTemp').textContent = fmt(currentTemp, 1);
-    el('kpiHum').textContent = fmt(currentHum, 1);
-    el('kpiGas').textContent = fmt(currentGas, 0);
+    tweenNumber(el('kpiTemp'), currentTemp, 1);
+    tweenNumber(el('kpiHum'), currentHum, 1);
+    tweenNumber(el('kpiGas'), currentGas, 0);
 
     el('kpiTempMin').textContent = tempStats ? `${fmt(tempStats.min, 1)} °C` : '—';
     el('kpiTempMax').textContent = tempStats ? `${fmt(tempStats.max, 1)} °C` : '—';
@@ -607,6 +650,27 @@
     );
 
     host.innerHTML = parts.join('') + '<div class="chart-tip" aria-hidden="true"></div>';
+
+    // Dibujo progresivo de la línea al entrar o cambiar de métrica.
+    const seriesLines = host.querySelectorAll('.series-line');
+    if (trendAnimatedMetric !== state.metric && !reduceMotion()) {
+      trendAnimatedMetric = state.metric;
+      seriesLines.forEach((path) => {
+        const length = path.getTotalLength();
+        path.style.strokeDasharray = String(length);
+        path.style.strokeDashoffset = String(length);
+        path.style.transition = 'stroke-dashoffset 720ms cubic-bezier(0.2, 0, 0, 1)';
+        path.getBoundingClientRect(); // fija el estado inicial antes de animar
+        path.style.strokeDashoffset = '0';
+      });
+    } else {
+      trendAnimatedMetric = state.metric;
+      seriesLines.forEach((path) => {
+        path.style.transition = '';
+        path.style.strokeDasharray = '';
+        path.style.strokeDashoffset = '';
+      });
+    }
 
     const svg = host.querySelector('svg');
     const hoverLine = host.querySelector('.hover-line');
