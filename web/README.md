@@ -1,15 +1,16 @@
 # SensorNode RS — dashboard web
 
-Frontend estático en **HTML + CSS + JavaScript**, sin dependencias ni build. Reproduce
-la identidad visual de la app de escritorio: misma paleta, tipografía, tarjetas,
-navegación lateral, gráficos SVG y registro inferior.
+Frontend estático en **HTML + CSS + JavaScript**, sin dependencias ni build. Está centrado
+exclusivamente en **monitoreo**: Panel y Datos. La configuración del ESP32, los enlaces
+USB/BLE/Wi-Fi, la administración de servidores y el registro técnico pertenecen a la app de
+escritorio y no se muestran en esta página.
 
 ```text
 web/
-├── index.html     estructura y vistas (Panel, Configuración, Enlace, Servidores, Datos)
-├── styles.css     tokens de color claro/oscuro y componentes
-├── app.js         estado, gráficos SVG, demo, API y persistencia local
-├── favicon.svg    marca de la app
+├── index.html     estructura de Panel y Datos
+├── styles.css     tokens claro/oscuro, componentes y diseño adaptable
+├── app.js         estado, gráficos SVG, demo, API y persistencia mínima
+├── favicon.svg    marca del proyecto
 └── README.md
 ```
 
@@ -30,16 +31,21 @@ aplicaría restricciones de CORS distintas.
 empieza a leer. No hace falta escribir la URL. Ver
 [`../container/README.md`](../container/README.md).
 
+Si ya hay una URL de API guardada en `localStorage`, la página se reconecta sola al
+recargar. El botón **Actualizar** repite la consulta bajo demanda. Si no hay API
+disponible, la interfaz mantiene el estado vacío y permite activar la demo; nunca
+sustituye lecturas reales por ceros o datos inventados.
+
 ## Enlaces profundos
 
 | Parámetro | Efecto |
 | --------- | ------ |
-| `?tab=panel\|config\|link\|servers\|data` | Abre una vista concreta |
+| `?tab=panel\|data` | Abre una vista concreta |
 | `?theme=light\|dark` | Fija el tema antes del primer pintado |
-| `?demo=1` | Carga 180 muestras sintéticas marcadas como **DEMO** |
-| `?api=http://host:puerto` | Configura la URL base de la API |
-| `?connect=1` | Conecta y empieza a consultar la API al cargar |
-| — | Sin `api=` y servida por el contenedor, autodetecta `/health` en el mismo origen |
+| `?demo=1` | Carga 180 muestras sintéticas marcadas como **Demo** |
+| `?api=http://host:puerto` | Configura la URL base de la API sin mostrar controles de escritorio |
+| `?connect=1` | Fuerza la conexión al cargar (útil junto a `?api=`) |
+| — | Con una API guardada se reconecta sola; sin ella, si la sirve el contenedor, autodetecta `/health` |
 
 Ejemplo para una Raspberry Pi en la LAN:
 
@@ -47,13 +53,16 @@ Ejemplo para una Raspberry Pi en la LAN:
 http://localhost:8080/?api=http://192.168.1.50:8080&connect=1
 ```
 
+Si la API está en otro origen, debe permitir CORS desde el origen de la página. Cuando la
+misma aplicación de contenedor sirve frontend y API no hay CORS entre ambos.
+
 ## Datos y API
 
-La web consulta la API cada `intervalo` (mínimo 2 s). Contrato mínimo:
+La web consulta la API cada `intervalMs` (mínimo 2 s). Contrato mínimo:
 
 ```http
 GET {base}/health
-→ 200 (cualquier cuerpo JSON)
+→ 200 { "status": "ok" }
 
 GET {base}/api/readings?limit=500
 → 200 [ ... ]  ó  { "readings": [ ... ] }
@@ -76,7 +85,7 @@ Cada muestra admite estos campos (se aceptan alias del firmware):
 | Campo | Alias aceptados | Notas |
 | ----- | --------------- | ----- |
 | `ts` | `epoch`, `timestamp`, `time`, `created_at` | Segundos o milisegundos. Si falta se usa la hora de llegada. |
-| `temp` | `t`, `temperature` | `null`/ausente = fallo del DHT22 (se dibuja un hueco). |
+| `temp` | `t`, `temperature` | `null`/ausente = fallo del DHT22 (no se dibuja como cero). |
 | `hum` | `h`, `humidity` | Igual que `temp`. |
 | `gas` | `mq_a0`, `mqA0`, `adc`, `gas_raw` | Valor ADC crudo. |
 | `mq_do` | `mqDo`, `do`, `digital` | Salida digital del sensor MQ. |
@@ -84,83 +93,64 @@ Cada muestra admite estos campos (se aceptan alias del firmware):
 
 **Deduplicación:** la web identifica una muestra por `ts` + `seq` (o solo `ts` si no
 hay `seq`). Si el servidor devuelve una ventana móvil en cada consulta, no se
-acumulan duplicados. El backend incluido devuelve `ts` en **milisegundos**; la app de
-escritorio lo convierte a segundos y la web lo muestra en UTC.
+acumulan duplicados. El backend incluido devuelve `ts` en **milisegundos** y la web muestra
+las fechas y horas en UTC.
 
-El backend de referencia está en [`../container/app.py`](../container/app.py) y sirve
-la web desde `/`: no hay CORS entre página y API. `POST /api/readings` acepta el JSON
-del firmware por Wi-Fi; `GET /api/readings` alimenta este panel.
+El backend de referencia está en [`../container/app.py`](../container/app.py).
+`POST /api/readings` acepta el JSON del firmware por Wi-Fi; `GET /api/readings` alimenta
+este panel.
 
-**CORS:** el servidor debe enviar, por ejemplo:
-
-```http
-Access-Control-Allow-Origin: http://localhost:8080
-Access-Control-Allow-Methods: GET, OPTIONS
-Access-Control-Allow-Headers: Content-Type
-```
-
-La prueba de **Servidores** usa `fetch(..., { mode: "no-cors" })`: comprueba alcance
-y latencia, pero no puede leer el estado HTTP ni el cuerpo. La prueba de **Enlace**
-usa `GET /health` y sí requiere CORS.
-
-> No expongas la API directamente a Internet. El diseño previsto usa Cloudflare
-> Tunnel/VPN y autenticación en la Raspberry Pi 4.
+> La API no tiene autenticación ni TLS y está pensada para LAN. No expongas el puerto 8080
+> directamente a Internet.
 
 ## Demo y honestidad de los datos
 
-- La demo **no se carga sola**: se activa con el botón **Ver demo** o `?demo=1`.
-- Mientras está activa aparece la píldora **DEMO**, el resumen dice “Demo” y el
-  registro aclara que son 180 muestras sintéticas.
-- Al salir de la demo (o recargar) los datos de ejemplo se descartan; no se guardan
-  en `localStorage` ni se mezclan con lecturas reales.
-- Las tarjetas, el gráfico y la tabla usan guiones y huecos cuando no hay datos.
-  No se generan ceros falsos.
+- La demo **no se carga sola**: se activa con **Ver demo** o `?demo=1`.
+- Mientras está activa aparecen la píldora **Demo**, la fuente “Datos sintéticos” y el
+  resumen “Datos de ejemplo”.
+- Al salir de la demo o recargar, sus datos se descartan; no se guardan en `localStorage`,
+  no se envían al servidor ni se mezclan con lecturas reales.
+- Si se exporta durante la demo, el nombre del archivo incluye `demo` para evitar
+  confundirlo con telemetría real.
+- Las tarjetas, el gráfico y las tablas usan guiones cuando no hay datos. Los valores
+  inválidos nunca se convierten en ceros.
+- Si una actualización falla, las lecturas anteriores permanecen visibles y aparece un
+  aviso de conexión con la acción **Reintentar**.
 
 ## Persistencia
 
-`localStorage["sensornode.web.config.v1"]`:
+`localStorage["sensornode.web.config.v1"]` conserva solamente preferencias de lectura:
 
 ```json
 {
   "theme": "dark",
   "apiUrl": "http://192.168.1.50:8080",
-  "pins": { "dht22": 4, "mqA0": 34, "mqDo": 25 },
-  "intervalMs": 5000,
-  "link": "cable",
-  "baud": 115200,
-  "ssid": "",
-  "servers": []
+  "intervalMs": 5000
 }
 ```
 
-No se almacenan credenciales. El tema se guarda al instante; los campos se guardan
-al confirmar **Guardar configuración** o al modificarse (con un pequeño retardo).
+Las configuraciones antiguas pueden contener otras claves; esta versión las ignora y las
+elimina del almacenamiento al cargar. `apiUrl` se usa para reconectar automáticamente al
+recargar; bórrala del `localStorage` si quieres volver al estado vacío. No se almacenan
+credenciales ni lecturas.
 
-## Diseño
+## Diseño y accesibilidad
 
-La fuente de verdad de la paleta es [`app/src/theme.rs`](../app/src/theme.rs). Los
-tokens CSS replican ambos temas:
+La paleta semántica replica [`app/src/theme.rs`](../app/src/theme.rs): esmeralda como acento,
+naranja para temperatura, azul para humedad y violeta para gas. La web usa una cabecera con
+navegación segmentada en lugar de la barra lateral de la aplicación.
 
-| Rol | Oscuro | Claro |
-| --- | ------ | ----- |
-| Fondo | `#0A100E` | `#F4F6F3` |
-| Tarjeta | `#121B18` | `#FFFFFF` |
-| Borde | `#1F2B27` | `#E2E7E1` |
-| Texto | `#E8F0EC` | `#14201A` |
-| Acento | `#4FD1A5` | `#0F7A63` |
-| Temperatura | `#F0A46B` | `#B45F2C` |
-| Humedad | `#6FB8E8` | `#2A638F` |
-| Gas | `#B79BF0` | `#6E5099` |
-
-Los gráficos son SVG generados en el cliente: ejes etiquetados, relleno degradado,
-huecos reales y tooltip con el valor exacto. Cada SVG lleva `role="img"` y un
-`<title>` con el resumen; la tabla de **Datos** es la alternativa accesible.
+- Tarjetas con el valor de la última muestra y mínimos/máximos de la misma ventana de datos.
+- Gráfico SVG con escala automática, huecos por nulos e interrupciones temporales, y tooltip con valor y hora.
+- Alternativa tabular bajo **Ver datos del gráfico** (incluye `—` en los huecos) y en la vista **Datos**.
+- Navegación por teclado, foco visible, respeto de `prefers-reduced-motion` y temas claro/oscuro.
+- Diseño adaptable para móvil y escritorio; las tablas tienen desplazamiento propio para no
+  ensanchar la página.
 
 ## Estado
 
-- ✅ Frontend funcional y probado con una API simulada (CORS, polling, deduplicación).
-- ✅ Modo demo explícito, tema claro/oscuro, persistencia local y enlaces profundos.
+- ✅ Monitor web con Panel y Datos, sin controles exclusivos de la app de escritorio.
+- ✅ Modo demo explícito, tema claro/oscuro, persistencia mínima y enlaces profundos.
 - ✅ Servidor de ingesta + SQLite en contenedor Podman/Docker (`../container/`).
 - ✅ Autodetección de la API cuando se sirve desde el contenedor.
-- ✅ Enlaces Cable/BLE/Wi-Fi en la app de escritorio; firmware v0.2.
-- ⬜ Autenticación y túnel (Cloudflare Tunnel/VPN).
+- ⬜ Autenticación y TLS; no forman parte de este frontend estático.

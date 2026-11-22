@@ -1,47 +1,27 @@
-/* =========================================================================
-   SensorNode RS — panel web
-   Sin dependencias. SVG generado en el cliente.
-   ========================================================================= */
+/* SensorNode RS — monitor web. Sin dependencias; SVG generado en el cliente. */
 (() => {
   'use strict';
 
   const STORAGE_KEY = 'sensornode.web.config.v1';
   const MAX_READINGS = 5000;
   const MAX_TABLE_ROWS = 500;
-  const LOG_LIMIT = 300;
+  const DEMO_TOTAL = 180;
 
   const METRICS = {
-    temp: { label: 'Temperatura', unit: '°C', decimals: 1, variable: '--temp' },
-    hum: { label: 'Humedad', unit: '%', decimals: 1, variable: '--hum' },
-    gas: { label: 'Gas MQ (A0)', unit: 'ADC', decimals: 0, variable: '--gas' },
+    temp: { label: 'Temperatura', unit: '°C', decimals: 1, variable: '--temp', icon: 'thermometer' },
+    hum: { label: 'Humedad', unit: '%', decimals: 1, variable: '--hum', icon: 'droplet' },
+    gas: { label: 'Gas MQ (A0)', unit: 'ADC', decimals: 0, variable: '--gas', icon: 'gas' },
   };
 
   const TABS = {
-    panel: {
-      title: 'Panel de control',
-      subtitle: 'Telemetría ambiental y de gas en tiempo real',
-    },
-    config: {
-      title: 'Configuración',
-      subtitle: 'Pines, muestreo y envío de configuración al ESP32',
-    },
-    link: { title: 'Enlace', subtitle: 'Cable, Bluetooth LE o Wi-Fi' },
-    servers: {
-      title: 'Servidores',
-      subtitle: 'Destinos de telemetría y prueba de conectividad',
-    },
-    data: { title: 'Datos', subtitle: 'Historial de muestras y exportación' },
+    panel: { title: 'Panel ambiental' },
+    data: { title: 'Historial de lecturas' },
   };
 
   const DEFAULT_CONFIG = {
     theme: 'dark',
     apiUrl: '',
-    pins: { dht22: 4, mqA0: 34, mqDo: 25 },
     intervalMs: 5000,
-    link: 'cable',
-    baud: 115200,
-    ssid: '',
-    servers: [],
   };
 
   const state = {
@@ -52,14 +32,13 @@
     startedAt: null,
     demo: false,
     linkState: 'idle', // idle | connecting | live | error
+    lastError: '',
     pollTimer: null,
     pollBusy: false,
-    log: [],
-    logOpen: true,
-    probeResults: new Map(),
+    pollVersion: 0,
+    pollController: null,
   };
 
-  let saveTimer = 0;
   let toastTimer = 0;
   let confirmResolve = null;
   let resizeRaf = 0;
@@ -69,22 +48,22 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const el = (id) => document.getElementById(id);
-  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
   function esc(value) {
-    return String(value).replace(/[&<>"']/g, (c) => ({
+    return String(value).replace(/[&<>"']/g, (char) => ({
       '&': '&amp;',
       '<': '&lt;',
       '>': '&gt;',
       '"': '&quot;',
       "'": '&#39;',
-    }[c]));
+    }[char]));
   }
 
   function numOrNull(value) {
     if (value === null || value === undefined || value === '') return null;
-    const n = Number(value);
-    return Number.isFinite(n) ? n : null;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
   }
 
   function toMs(value) {
@@ -92,12 +71,12 @@
     if (typeof value === 'number' && Number.isFinite(value)) {
       return value < 1e12 ? Math.round(value * 1000) : Math.round(value);
     }
-    const s = String(value);
-    if (/^\d+(\.\d+)?$/.test(s)) {
-      const n = Number(s);
-      return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
+    const text = String(value);
+    if (/^\d+(\.\d+)?$/.test(text)) {
+      const number = Number(text);
+      return number < 1e12 ? Math.round(number * 1000) : Math.round(number);
     }
-    const parsed = Date.parse(s);
+    const parsed = Date.parse(text);
     return Number.isNaN(parsed) ? null : parsed;
   }
 
@@ -105,54 +84,41 @@
     return new Date(ts).toISOString().slice(11, 19);
   }
 
-  function fmt(value, decimals) {
-    return value === null || value === undefined ? '—' : Number(value).toFixed(decimals);
+  function dateClock(ts) {
+    const date = new Date(ts).toISOString();
+    return `${date.slice(0, 10)} ${date.slice(11, 19)}`;
   }
 
-  function structuredDefaults() {
-    return {
-      ...DEFAULT_CONFIG,
-      pins: { ...DEFAULT_CONFIG.pins },
-      servers: [],
-    };
+  function fmt(value, decimals = 0) {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+    return Number(value).toLocaleString('es-CO', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
   }
 
-  // ── Configuración local ───────────────────────────────────────────────
+  function icon(name) {
+    return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
+
+  // ── Configuración local mínima ────────────────────────────────────────
 
   function loadConfig() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return structuredDefaults();
-      return normalizeConfig(JSON.parse(raw));
+      return raw ? normalizeConfig(JSON.parse(raw)) : { ...DEFAULT_CONFIG };
     } catch {
-      return structuredDefaults();
+      return { ...DEFAULT_CONFIG };
     }
   }
 
   function normalizeConfig(input) {
-    const base = structuredDefaults();
-    const c = input && typeof input === 'object' ? input : {};
-    const out = {
-      ...base,
-      ...c,
-      pins: { ...base.pins, ...(c.pins && typeof c.pins === 'object' ? c.pins : {}) },
+    const config = input && typeof input === 'object' ? input : {};
+    return {
+      theme: config.theme === 'light' ? 'light' : 'dark',
+      apiUrl: String(config.apiUrl || ''),
+      intervalMs: clamp(numOrNull(config.intervalMs) ?? DEFAULT_CONFIG.intervalMs, 2000, 600000),
     };
-    out.theme = c.theme === 'light' ? 'light' : 'dark';
-    out.apiUrl = String(c.apiUrl || '');
-    out.intervalMs = clamp(numOrNull(c.intervalMs) ?? base.intervalMs, 200, 600000);
-    out.link = ['cable', 'ble', 'wifi'].includes(c.link) ? c.link : 'cable';
-    out.baud = clamp(numOrNull(c.baud) ?? base.baud, 9600, 921600);
-    out.ssid = String(c.ssid || '');
-    out.pins.dht22 = clamp(numOrNull(out.pins.dht22) ?? 4, 0, 39);
-    out.pins.mqA0 = clamp(numOrNull(out.pins.mqA0) ?? 34, 0, 39);
-    out.pins.mqDo = clamp(numOrNull(out.pins.mqDo) ?? 25, 0, 39);
-    out.servers = Array.isArray(c.servers)
-      ? c.servers.slice(0, 20).map((s) => ({
-          name: String((s && s.name) || 'Servidor'),
-          url: String((s && s.url) || ''),
-        }))
-      : [];
-    return out;
   }
 
   function saveConfig({ silent = false } = {}) {
@@ -160,145 +126,97 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state.config));
       return true;
     } catch {
-      if (!silent) showNotice('No se pudo guardar la configuración local');
+      if (!silent) showNotice('No se pudo guardar la preferencia local');
       return false;
     }
   }
 
-  function saveDebounced() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => saveConfig({ silent: true }), 450);
-  }
-
-  // ── Tema ──────────────────────────────────────────────────────────────
-
   function applyTheme(theme, { persist = true } = {}) {
     state.config.theme = theme === 'light' ? 'light' : 'dark';
     document.documentElement.dataset.theme = state.config.theme;
-    $$('[data-set-theme]').forEach((b) => {
-      b.setAttribute('aria-pressed', String(b.dataset.setTheme === state.config.theme));
+    $$('[data-set-theme]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.setTheme === state.config.theme));
     });
     if (persist) saveConfig({ silent: true });
   }
 
-  // ── Registro y avisos ─────────────────────────────────────────────────
+  // ── Avisos y navegación ───────────────────────────────────────────────
 
-  function log(message) {
-    state.log.push({ ts: Date.now(), message });
-    if (state.log.length > LOG_LIMIT) state.log.splice(0, state.log.length - LOG_LIMIT);
-    renderLog();
-  }
-
-  function renderLog() {
-    const box = el('logLines');
-    if (!box) return;
-    const count = state.log.length;
-    el('logCount').textContent = `${count} ${count === 1 ? 'línea' : 'líneas'}`;
-    if (!count) {
-      box.innerHTML = '<p class="muted">Sin actividad todavía.</p>';
-      return;
-    }
-    const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 32;
-    const items = state.log.slice(-120);
-    box.innerHTML = items
-      .map(
-        (l) =>
-          `<p class="log-line"><time>${clock(l.ts)}</time>${esc(l.message)}</p>`
-      )
-      .join('');
-    if (nearBottom) box.scrollTop = box.scrollHeight;
-  }
-
-  function openModal(id) {
-    const dialog = el(id);
-    if (dialog && !dialog.open) dialog.showModal();
-  }
-
-  function showNotice(message, { toast = true } = {}) {
-    el('notice').textContent = message;
-    if (!toast) return;
-    const box = el('toast');
-    box.textContent = message;
-    box.classList.add('is-visible');
+  function showNotice(message) {
+    const toast = el('toast');
+    toast.textContent = message;
+    toast.classList.add('is-visible');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => box.classList.remove('is-visible'), 3400);
+    toastTimer = setTimeout(() => toast.classList.remove('is-visible'), 3400);
   }
-
-  // ── Pestañas ──────────────────────────────────────────────────────────
 
   function setTab(tab) {
     if (!TABS[tab]) return;
     state.tab = tab;
 
-    $$('.nav-item').forEach((b) => {
-      const active = b.dataset.tab === tab;
-      b.classList.toggle('is-active', active);
-      if (active) b.setAttribute('aria-current', 'page');
-      else b.removeAttribute('aria-current');
+    $$('.nav-item').forEach((button) => {
+      const active = button.dataset.tab === tab;
+      button.classList.toggle('is-active', active);
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
     });
 
-    $$('.view').forEach((v) => v.classList.toggle('is-active', v.id === `view-${tab}`));
-    el('pageTitle').textContent = TABS[tab].title;
-    el('pageSubtitle').textContent = TABS[tab].subtitle;
+    $$('.view').forEach((view) => view.classList.toggle('is-active', view.id === `view-${tab}`));
     document.title = `SensorNode RS · ${TABS[tab].title}`;
-    el('main').scrollTop = 0;
+    window.scrollTo(0, 0);
 
     if (tab === 'panel') renderPanel();
-    else if (tab === 'data') renderData();
-    else if (tab === 'servers') renderServers();
-    else if (tab === 'config') {
-      applyConfigToInputs();
-      renderIntervalHuman();
-    } else if (tab === 'link') renderLink();
-
-    renderTopbar();
+    else renderData();
+    renderStatus();
   }
 
-  // ── Datos ─────────────────────────────────────────────────────────────
+  // ── Datos y contrato de la API ────────────────────────────────────────
 
   function normalizeReadings(payload) {
-    let arr = [];
-    if (Array.isArray(payload)) arr = payload;
-    else if (payload && Array.isArray(payload.readings)) arr = payload.readings;
-    else if (payload && Array.isArray(payload.data)) arr = payload.data;
+    let list = [];
+    if (Array.isArray(payload)) list = payload;
+    else if (payload && Array.isArray(payload.readings)) list = payload.readings;
+    else if (payload && Array.isArray(payload.data)) list = payload.data;
 
-    const out = [];
-    for (const r of arr) {
-      if (!r || typeof r !== 'object') continue;
-      const temp = numOrNull(r.temp ?? r.temperature ?? r.t);
-      const hum = numOrNull(r.hum ?? r.humidity ?? r.h);
-      const gas = numOrNull(r.gas ?? r.mq_a0 ?? r.mqA0 ?? r.adc ?? r.gas_raw);
-      const mqDo = numOrNull(r.mq_do ?? r.mqDo ?? r.do ?? r.digital);
+    const normalized = [];
+    for (const reading of list) {
+      if (!reading || typeof reading !== 'object') continue;
+      const temp = numOrNull(reading.temp ?? reading.temperature ?? reading.t);
+      const hum = numOrNull(reading.hum ?? reading.humidity ?? reading.h);
+      const gas = numOrNull(reading.gas ?? reading.mq_a0 ?? reading.mqA0 ?? reading.adc ?? reading.gas_raw);
+      const mqDo = numOrNull(reading.mq_do ?? reading.mqDo ?? reading.do ?? reading.digital);
       if (temp === null && hum === null && gas === null) continue;
-      const ts =
-        toMs(r.ts ?? r.epoch ?? r.timestamp ?? r.time ?? r.created_at) ?? Date.now();
-      const seq = r.seq ?? null;
-      out.push({
+
+      const parsedTs = toMs(reading.ts ?? reading.epoch ?? reading.timestamp ?? reading.time ?? reading.created_at);
+      const ts = parsedTs ?? Date.now();
+      const seq = reading.seq ?? null;
+      normalized.push({
         ts,
         temp,
         hum,
         gas,
         mqDo,
         seq,
-        // Una misma marca de tiempo (o seq) identifica la misma muestra aunque
-        // el servidor devuelva una ventana móvil en cada consulta.
-        key: seq !== null ? `${ts}|${seq}` : `${ts}`,
+        // Contrato normal: ts + seq, o solo ts. Si falta ts, seq evita duplicar
+        // la misma muestra en cada respuesta; sin ts ni seq no hay clave estable.
+        key: seq !== null ? (parsedTs === null ? `seq|${seq}` : `${ts}|${seq}`) : `${ts}`,
       });
     }
-    return out;
+    return normalized;
   }
 
   function addReadings(list) {
     if (!list.length) return 0;
-    const seen = new Set(state.readings.map((r) => r.key));
+    const seen = new Set(state.readings.map((reading) => reading.key));
     let added = 0;
-    for (const r of list) {
-      if (seen.has(r.key)) continue;
-      state.readings.push(r);
-      seen.add(r.key);
+    for (const reading of list) {
+      if (seen.has(reading.key)) continue;
+      state.readings.push(reading);
+      seen.add(reading.key);
       added += 1;
     }
     if (!added) return 0;
+
     state.readings.sort((a, b) => a.ts - b.ts);
     if (state.readings.length > MAX_READINGS) {
       state.readings.splice(0, state.readings.length - MAX_READINGS);
@@ -307,14 +225,16 @@
     return added;
   }
 
-  function seriesFor(metric) {
+  function seriesFor(metric, { gaps = false } = {}) {
     const field = metric === 'temp' ? 'temp' : metric === 'hum' ? 'hum' : 'gas';
-    const out = [];
-    for (const r of state.readings) {
-      const v = r[field];
-      if (v !== null && v !== undefined) out.push({ ts: r.ts, v });
+    const series = [];
+    for (const reading of state.readings) {
+      const value = reading[field];
+      if (gaps || (value !== null && value !== undefined)) {
+        series.push({ ts: reading.ts, v: value ?? null });
+      }
     }
-    return out;
+    return series;
   }
 
   function stats(series) {
@@ -322,379 +242,371 @@
     let min = Infinity;
     let max = -Infinity;
     let sum = 0;
-    for (const p of series) {
-      min = Math.min(min, p.v);
-      max = Math.max(max, p.v);
-      sum += p.v;
+    for (const point of series) {
+      min = Math.min(min, point.v);
+      max = Math.max(max, point.v);
+      sum += point.v;
     }
     return { min, avg: sum / series.length, max };
-  }
-
-  function lastOf(series) {
-    return series.length ? series[series.length - 1].v : null;
   }
 
   function lastReading() {
     return state.readings.length ? state.readings[state.readings.length - 1] : null;
   }
 
-  function decimate(points, max) {
-    if (points.length <= max) return points;
-    const step = Math.ceil(points.length / max);
-    const out = [];
-    for (let i = 0; i < points.length; i += step) out.push(points[i]);
-    const last = points[points.length - 1];
-    if (out[out.length - 1] !== last) out.push(last);
-    return out;
-  }
+  /* Muestrea por bloques conservando primer, último, mínimo y máximo valor. */
+  function decimate(points, maxPoints) {
+    if (points.length <= maxPoints) return points;
+    const bucketCount = Math.max(1, Math.floor(maxPoints / 4));
+    const bucketSize = Math.ceil(points.length / bucketCount);
+    const result = [];
 
-  function activityBuckets(timestamps, buckets = 28) {
-    if (timestamps.length < 2) return [];
-    const t0 = timestamps[0];
-    const t1 = timestamps[timestamps.length - 1];
-    const span = Math.max(1, t1 - t0);
-    const out = new Array(buckets).fill(0);
-    for (const ts of timestamps) {
-      const i = Math.min(buckets - 1, Math.floor(((ts - t0) / span) * buckets));
-      out[i] += 1;
+    for (let start = 0; start < points.length; start += bucketSize) {
+      const bucket = points.slice(start, start + bucketSize);
+      let min = bucket[0];
+      let max = bucket[0];
+      for (const point of bucket) {
+        if (point.v < min.v) min = point;
+        if (point.v > max.v) max = point;
+      }
+      const selected = [...new Set([bucket[0], min, max, bucket[bucket.length - 1]])];
+      selected.sort((a, b) => a.ts - b.ts);
+      result.push(...selected);
     }
-    return out;
+    return result;
   }
 
-  // ── Estado del enlace ─────────────────────────────────────────────────
+  /* Conserva huecos por valores nulos y por interrupciones temporales. */
+  function segmentedPoints(timeline, maxPoints) {
+    const gapMs = Math.max(state.config.intervalMs * 3, 15000);
+    const rawSegments = [];
+    let current = [];
+    let previousTs = null;
 
-  function setLinkState(next, message) {
-    const previous = state.linkState;
-    state.linkState = next;
-    if (previous !== next) {
-      if (message) log(message);
-      else if (next === 'live' && previous !== 'live') log('Enlace con la API activo');
+    for (const point of timeline) {
+      if (point.v === null || point.v === undefined) {
+        if (current.length) rawSegments.push(current);
+        current = [];
+        previousTs = null;
+        continue;
+      }
+      if (previousTs !== null && point.ts - previousTs > gapMs && current.length) {
+        rawSegments.push(current);
+        current = [];
+      }
+      current.push(point);
+      previousTs = point.ts;
     }
-    syncPills();
-    renderTopbar();
+    if (current.length) rawSegments.push(current);
+
+    const budget = Math.max(1, Math.floor(maxPoints / Math.max(1, rawSegments.length)));
+    return rawSegments.map((segment) => decimate(segment, budget));
   }
+
+  function telemetryIsFresh() {
+    const last = lastReading();
+    if (!last) return false;
+    return Date.now() - last.ts <= Math.max(state.config.intervalMs * 3, 15000);
+  }
+
+  // ── Estado visible de la conexión ─────────────────────────────────────
 
   function linkPillInfo() {
     switch (state.linkState) {
-      case 'connecting':
-        return { text: 'Conectando…', cls: 'is-warn' };
+      case 'connecting': return { text: 'Actualizando…', cls: 'is-warn', kind: 'loading' };
       case 'live':
-        return { text: 'Enlace activo', cls: 'is-ok' };
-      case 'error':
-        return { text: 'Sin conexión', cls: 'is-danger' };
-      default:
-        return { text: 'Sin enlace', cls: 'is-faint' };
+        if (!state.readings.length) return { text: 'API conectada', cls: 'is-ok', kind: 'empty' };
+        if (!telemetryIsFresh()) return { text: 'Datos antiguos', cls: 'is-warn', kind: 'stale' };
+        return { text: 'En vivo', cls: 'is-ok', kind: 'fresh' };
+      case 'error': return { text: 'Error de conexión', cls: 'is-danger', kind: 'error' };
+      default: return { text: 'Sin conexión', cls: 'is-faint', kind: 'idle' };
     }
   }
 
-  function paintPill(id, { text, cls }) {
-    const node = el(id);
-    if (!node) return;
-    node.className = `pill ${cls || ''}`.trim();
-    node.innerHTML = `<span class="dot"></span>${esc(text)}`;
-  }
-
-  function syncPills() {
+  function renderStatus() {
     const info = linkPillInfo();
-    paintPill('pillLink', info);
-    paintPill('nowLink', info);
-    const apiPill = el('apiPill');
-    if (apiPill) {
-      apiPill.className = `pill ${info.cls || ''}`.trim();
-      apiPill.innerHTML = `<span class="dot"></span>${esc(info.text)}`;
-    }
-    const text = el('nowLinkText');
-    if (text) {
-      text.textContent =
-        state.linkState === 'live'
-          ? 'Conectado'
-          : state.linkState === 'connecting'
-            ? 'Conectando…'
-            : state.linkState === 'error'
-              ? 'Sin conexión'
-              : 'Desconectado';
-      text.className =
-        state.linkState === 'live'
-          ? 'is-ok'
-          : state.linkState === 'error'
-            ? 'is-warn'
-            : 'is-muted';
-    }
-  }
+    const last = lastReading();
+    const demo = state.demo;
 
-  function renderTopbar() {
-    syncPills();
-    el('pillSamples').textContent = `${state.readings.length} muestras`;
-    el('pillDemo').hidden = !state.demo;
-    el('btnTopDisconnect').hidden = !state.pollTimer;
+    el('pillDemo').hidden = !demo;
+    el('pillLink').hidden = demo;
+    el('pillLink').className = `pill ${info.cls}`;
+    el('pillLink').innerHTML = `<span class="dot"></span>${esc(info.text)}`;
+
+    el('nowStatus').textContent = demo
+      ? 'Demo activa'
+      : state.linkState === 'live'
+        ? info.kind === 'fresh'
+          ? 'Recibiendo datos'
+          : info.kind === 'stale'
+            ? 'Sin telemetría reciente'
+            : 'API conectada'
+        : state.linkState === 'connecting'
+          ? 'Actualizando…'
+          : state.linkState === 'error'
+            ? 'Conexión interrumpida'
+            : 'Sin conexión';
+    el('nowLast').textContent = `Última lectura ${last ? `${clock(last.ts)} UTC` : '—'}`;
+    el('nowSource').textContent = demo ? 'Datos sintéticos' : apiBase() ? 'API HTTP' : 'Sin configurar';
+    el('nowSamples').textContent = fmt(state.readings.length);
+    el('nowInterval').textContent = `cada ${fmt(state.config.intervalMs / 1000, 1)} s`;
+
+    const symbolClass = demo ? 'is-demo' : info.cls;
+    const symbolIcon = demo
+      ? 'demo'
+      : state.linkState === 'live' && info.kind !== 'stale'
+        ? 'check'
+        : state.linkState === 'connecting'
+          ? 'refresh'
+          : 'alert';
+    el('statusSymbol').className = `status-symbol ${symbolClass}`;
+    el('statusSymbol').innerHTML = icon(symbolIcon);
+
+    el('statusNote').textContent = demo
+      ? `${DEMO_TOTAL} muestras de ejemplo. No se envían al servidor ni se mezclan con lecturas reales.`
+      : state.linkState === 'live'
+        ? info.kind === 'fresh'
+          ? `Actualización automática cada ${fmt(state.config.intervalMs / 1000, 1)} s.`
+          : info.kind === 'stale'
+            ? 'La API responde, pero la última lectura supera el intervalo esperado.'
+            : 'La API responde; todavía no ha devuelto lecturas.'
+        : state.linkState === 'connecting'
+          ? 'Consultando la API y esperando lecturas…'
+          : state.linkState === 'error'
+            ? 'Las lecturas disponibles se conservan en pantalla.'
+            : 'Activa la demo o sirve esta página desde la API del contenedor.';
+
+    const banner = el('connectionBanner');
+    banner.hidden = state.linkState !== 'error' || demo;
+    if (!banner.hidden) {
+      const detail = state.lastError || 'la API no respondió';
+      el('connectionMessage').textContent = `No se pudo actualizar: ${detail}.`;
+    }
+
+    const disabled = state.pollBusy || demo || !apiBase();
+    for (const button of [el('btnRefresh'), el('btnRetry')]) {
+      button.disabled = disabled;
+      button.setAttribute('aria-busy', String(state.pollBusy));
+    }
   }
 
   // ── Panel ─────────────────────────────────────────────────────────────
 
   function renderPanel() {
-    renderTopbar();
-
     const temps = seriesFor('temp');
     const hums = seriesFor('hum');
     const gas = seriesFor('gas');
+    const tempStats = stats(temps);
+    const humStats = stats(hums);
+    const gasStats = stats(gas);
     const last = lastReading();
+    const currentTemp = last ? last.temp : null;
+    const currentHum = last ? last.hum : null;
+    const currentGas = last ? last.gas : null;
 
-    el('kpiTemp').textContent = fmt(lastOf(temps), 1);
-    el('kpiHum').textContent = fmt(lastOf(hums), 1);
-    el('kpiGas').textContent = fmt(lastOf(gas), 0);
-    el('kpiSamples').textContent = String(state.readings.length);
+    el('kpiTemp').closest('.metric-card').classList.toggle('is-empty', currentTemp === null);
+    el('kpiHum').closest('.metric-card').classList.toggle('is-empty', currentHum === null);
+    el('kpiGas').closest('.metric-card').classList.toggle('is-empty', currentGas === null);
 
-    const tStats = stats(temps);
-    const hStats = stats(hums);
-    const gStats = stats(gas);
+    // “Ahora” refleja la última muestra, no un valor válido antiguo.
+    el('kpiTemp').textContent = fmt(currentTemp, 1);
+    el('kpiHum').textContent = fmt(currentHum, 1);
+    el('kpiGas').textContent = fmt(currentGas, 0);
 
-    el('kpiTempFoot').textContent = tStats
-      ? `mín ${tStats.min.toFixed(1)} · máx ${tStats.max.toFixed(1)} °C`
-      : 'Sin datos válidos del DHT22';
-    el('kpiHumFoot').textContent = hStats
-      ? `mín ${hStats.min.toFixed(1)} · máx ${hStats.max.toFixed(1)} %`
-      : 'Sin datos válidos del DHT22';
+    el('kpiTempMin').textContent = tempStats ? `${fmt(tempStats.min, 1)} °C` : '—';
+    el('kpiTempMax').textContent = tempStats ? `${fmt(tempStats.max, 1)} °C` : '—';
+    el('kpiHumMin').textContent = humStats ? `${fmt(humStats.min, 1)} %` : '—';
+    el('kpiHumMax').textContent = humStats ? `${fmt(humStats.max, 1)} %` : '—';
+    el('kpiGasMin').textContent = gasStats ? `${fmt(gasStats.min, 0)} ADC` : '—';
+    el('kpiGasMax').textContent = gasStats ? `${fmt(gasStats.max, 0)} ADC` : '—';
 
-    let doText = 'DO —';
-    if (last && last.mqDo === 1) doText = 'DO alto';
-    else if (last && last.mqDo === 0) doText = 'DO bajo';
-    el('kpiGasFoot').textContent = gStats
-      ? `${doText} · ${Math.round(gStats.max)} ADC de pico`
-      : 'Sin datos del sensor MQ';
-
+    const count = state.readings.length;
     const start = state.startedAt ?? state.readings[0]?.ts ?? null;
-    const elapsed = start ? Math.max(1, (Date.now() - start) / 1000) : 1;
-    const rate = state.readings.length / elapsed * 60;
-    const intervalSeconds = state.config.intervalMs / 1000;
-    el('kpiSamplesFoot').textContent = state.readings.length
-      ? `${rate.toFixed(0)} muestras/min · intervalo ${intervalSeconds.toFixed(1)} s`
-      : `Intervalo configurado ${intervalSeconds.toFixed(1)} s`;
+    el('sessionMeta').textContent = count
+      ? `${state.demo ? 'Datos de ejemplo · ' : ''}${fmt(count)} ${count === 1 ? 'lectura' : 'lecturas'} · inicio ${clock(start)} UTC`
+      : 'Sin lecturas almacenadas';
 
-    el('sessionMeta').textContent = `${state.demo ? 'Demo · ' : ''}Inicio ${
-      start ? `${clock(start)} UTC` : '—'
-    } · ${state.readings.length} lecturas almacenadas`;
-
-    renderSpark(el('sparkTemp'), lastValues(temps, 140), '--temp');
-    renderSpark(el('sparkHum'), lastValues(hums, 140), '--hum');
-    renderSpark(el('sparkGas'), lastValues(gas, 140), '--gas');
-    renderSpark(
-      el('sparkSamples'),
-      activityBuckets(state.readings.map((r) => r.ts), 28),
-      '--accent'
-    );
-
+    renderSpark(el('sparkTemp'), seriesFor('temp', { gaps: true }), '--temp');
+    renderSpark(el('sparkHum'), seriesFor('hum', { gaps: true }), '--hum');
+    renderSpark(el('sparkGas'), seriesFor('gas', { gaps: true }), '--gas');
     renderTrend();
     renderTrendStats();
-    renderRings(lastOf(temps), lastOf(hums));
-    renderNowRows(last);
+    renderNowDo(last);
     renderRecent();
+    renderTrendData();
+    renderStatus();
   }
 
-  function lastValues(series, count) {
-    return series.slice(-count).map((p) => p.v);
-  }
-
-  function renderNowRows(last) {
-    const doNode = el('nowDo');
+  function renderNowDo(last) {
+    const node = el('nowDo');
     if (last && last.mqDo === 1) {
-      doNode.textContent = 'ALTO · sobre umbral';
-      doNode.className = 'is-warn';
+      node.textContent = 'ALTO · sobre umbral';
+      node.className = 'is-warn';
     } else if (last && last.mqDo === 0) {
-      doNode.textContent = 'BAJO';
-      doNode.className = 'is-ok';
+      node.textContent = 'BAJO';
+      node.className = 'is-ok';
     } else {
-      doNode.textContent = '—';
-      doNode.className = 'is-muted';
+      node.textContent = '—';
+      node.className = 'is-muted';
     }
-    el('nowInterval').textContent = `${(state.config.intervalMs / 1000).toFixed(1)} s`;
-    el('nowLast').textContent = last ? `${clock(last.ts)} UTC` : '—';
   }
 
   function renderRecent() {
-    const box = el('recentTable');
+    const host = el('recentTable');
     if (!state.readings.length) {
-      box.innerHTML =
-        '<p class="empty" style="padding:8px 0">Todavía no se ha recibido ninguna muestra.</p>';
+      host.innerHTML = '<div class="empty"><strong>Sin muestras</strong><span>Las últimas lecturas aparecerán aquí.</span></div>';
       return;
     }
-    box.innerHTML = tableHtml(state.readings.slice(-6).reverse(), false);
+    host.innerHTML = readingsTableHtml(state.readings.slice(-6).reverse(), { fullDate: false });
   }
 
   // ── Gráficos ──────────────────────────────────────────────────────────
 
   function renderTrendStats() {
     const series = seriesFor(state.metric);
-    const info = metricInfo();
-    const st = stats(series);
-    el('trendMeta').textContent = `${info.label} · ${series.length} muestras válidas`;
-    el('statMin').textContent = st ? `${st.min.toFixed(info.decimals)} ${info.unit}` : '—';
-    el('statAvg').textContent = st ? `${st.avg.toFixed(info.decimals)} ${info.unit}` : '—';
-    el('statMax').textContent = st ? `${st.max.toFixed(info.decimals)} ${info.unit}` : '—';
+    const info = METRICS[state.metric];
+    const summary = stats(series);
+    el('trendMeta').textContent = `${info.label} · ${fmt(series.length)} ${series.length === 1 ? 'muestra válida' : 'muestras válidas'}`;
+    el('statMin').textContent = summary ? `${fmt(summary.min, info.decimals)} ${info.unit}` : '—';
+    el('statAvg').textContent = summary ? `${fmt(summary.avg, info.decimals)} ${info.unit}` : '—';
+    el('statMax').textContent = summary ? `${fmt(summary.max, info.decimals)} ${info.unit}` : '—';
   }
 
-  function emptyTrendText() {
-    if (state.linkState === 'connecting') return 'Conectando con el servidor…';
-    if (state.linkState === 'error')
-      return 'Sin conexión con el servidor. Revisa la URL y CORS.';
-    if (state.linkState === 'live') return 'Esperando datos del servidor…';
-    return 'Sin muestras todavía. Conecta el ESP32 o activa la demo.';
+  function emptyTrendContent() {
+    if (state.linkState === 'connecting') {
+      return { title: 'Actualizando lecturas', detail: 'Consultando la API del servidor…' };
+    }
+    if (state.linkState === 'error') {
+      return { title: 'Tendencia no disponible', detail: 'Reintenta la conexión para recibir nuevas muestras.' };
+    }
+    if (state.linkState === 'live') {
+      return { title: 'Esperando datos', detail: 'La tendencia aparecerá al recibir al menos dos valores válidos.' };
+    }
+    return { title: 'Sin muestras todavía', detail: 'Sirve la página desde la API o activa la demo para explorar el panel.' };
   }
 
-  function metricInfo() {
-    return METRICS[state.metric];
+  function niceStep(range) {
+    const magnitude = 10 ** Math.floor(Math.log10(range));
+    const normalized = range / magnitude;
+    const nice = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10;
+    return nice * magnitude;
+  }
+
+  function trendScale(summary) {
+    const rawSpan = summary.max - summary.min;
+    const padding = Math.abs(rawSpan) < 1e-9 ? Math.max(1, Math.abs(summary.max) * 0.05) : rawSpan * 0.12;
+    const step = niceStep(Math.max(1e-9, (rawSpan + padding * 2) / 3));
+    let low = Math.floor((summary.min - padding) / step) * step;
+    let high = Math.ceil((summary.max + padding) / step) * step;
+    if (Math.abs(high - low) < 1e-9) high = low + step;
+
+    const ticks = [];
+    const count = Math.round((high - low) / step);
+    for (let index = 0; index <= count; index += 1) ticks.push(low + step * index);
+    return { low, high, ticks, step };
   }
 
   function renderTrend() {
     const host = el('trendChart');
     if (!host || host.offsetParent === null) return;
     const width = Math.round(host.clientWidth);
-    if (!width) return;
-    const height = 248;
-    const info = metricInfo();
+    const height = Math.round(host.clientHeight);
+    if (!width || !height) return;
+
+    const info = METRICS[state.metric];
     const series = seriesFor(state.metric);
+    const timeline = seriesFor(state.metric, { gaps: true });
     const color = `var(${info.variable})`;
 
     if (series.length < 2) {
-      const message = emptyTrendText();
-      host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(
-        message
-      )}"><text class="chart-empty" x="${width / 2}" y="${height / 2}">${esc(
-        message
-      )}</text></svg>`;
+      const message = emptyTrendContent();
+      host.innerHTML = `<div class="chart-placeholder" role="status">${icon(info.icon)}<strong>${esc(message.title)}</strong><span>${esc(message.detail)}</span></div>`;
       return;
     }
 
-    const st = stats(series);
-    const label = `Tendencia de ${info.label.toLowerCase()}: mínimo ${st.min.toFixed(
-      info.decimals
-    )}, media ${st.avg.toFixed(info.decimals)}, máximo ${st.max.toFixed(info.decimals)} ${
-      info.unit
-    }`;
-    const title = `Tendencia · ${info.label} (${info.unit})`;
+    const summary = stats(series);
+    const scale = trendScale(summary);
+    const label = `Tendencia de ${info.label.toLowerCase()}: mínimo ${fmt(summary.min, info.decimals)}, media ${fmt(summary.avg, info.decimals)}, máximo ${fmt(summary.max, info.decimals)} ${info.unit}; los valores ausentes quedan como interrupciones`;
+    const margin = { left: width < 420 ? 42 : 52, right: 16, top: 18, bottom: 30 };
+    const plotWidth = Math.max(1, width - margin.left - margin.right);
+    const plotHeight = Math.max(1, height - margin.top - margin.bottom);
+    const top = margin.top;
+    const bottom = margin.top + plotHeight;
+    const left = margin.left;
+    const right = margin.left + plotWidth;
 
-    const m = { l: 46, r: 12, t: 10, b: 20 };
-    const pw = Math.max(1, width - m.l - m.r);
-    const ph = Math.max(1, height - m.t - m.b);
-    const top = m.t;
-    const bottom = m.t + ph;
-    const left = m.l;
-    const right = m.l + pw;
+    const t0 = timeline[0].ts;
+    const t1 = timeline[timeline.length - 1].ts;
+    const timeSpan = Math.max(1, t1 - t0);
+    const xOf = (ts) => left + ((ts - t0) / timeSpan) * plotWidth;
+    const yOf = (value) => bottom - ((value - scale.low) / (scale.high - scale.low)) * plotHeight;
+    const segments = segmentedPoints(timeline, 1100).map((segment) => segment.map((point) => ({
+      ...point,
+      x: xOf(point.ts),
+      y: yOf(point.v),
+    })));
+    const points = segments.flat();
 
-    let lo = st.min;
-    let hi = st.max;
-    const span = hi - lo;
-    const pad = Math.abs(span) < 1e-9 ? 1 : span * 0.12;
-    lo -= pad;
-    hi += pad;
-
-    const points = decimate(series, 1100);
-    const t0 = points[0].ts;
-    const t1 = points[points.length - 1].ts;
-    const tSpan = Math.max(1, t1 - t0);
-    const xOf = (ts) => left + ((ts - t0) / tSpan) * pw;
-    const yOf = (v) => bottom - ((v - lo) / (hi - lo)) * ph;
-
-    const gapMs = Math.max(state.config.intervalMs * 3, 15000);
-    const segments = [];
-    let current = [];
-    let prevTs = null;
-    for (const p of points) {
-      if (prevTs !== null && p.ts - prevTs > gapMs && current.length) {
-        segments.push(current);
-        current = [];
-      }
-      current.push({ x: xOf(p.ts), y: yOf(p.v), ts: p.ts, v: p.v });
-      prevTs = p.ts;
-    }
-    if (current.length) segments.push(current);
-
-    const gradId = `trend-grad-${state.metric}`;
-    const parts = [];
-    parts.push(
-      `<svg viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="trendTitle">`,
+    const gradientId = `trend-grad-${state.metric}`;
+    const parts = [
+      `<svg viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="trendTitle" aria-describedby="trendData">`,
       `<title id="trendTitle">${esc(label)}</title>`,
-      `<defs><linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="0" y1="${top}" x2="0" y2="${bottom}">`,
-      `<stop offset="0" style="stop-color:${color};stop-opacity:.18"/>`,
+      `<defs><linearGradient id="${gradientId}" gradientUnits="userSpaceOnUse" x1="0" y1="${top}" x2="0" y2="${bottom}">`,
+      `<stop offset="0" style="stop-color:${color};stop-opacity:.2"/>`,
       `<stop offset="1" style="stop-color:${color};stop-opacity:0"/>`,
-      `</linearGradient></defs>`
-    );
+      '</linearGradient></defs>',
+    ];
 
-    for (let k = 0; k <= 2; k += 1) {
-      const frac = k / 2;
-      const y = bottom - frac * ph;
-      const value = lo + (hi - lo) * frac;
+    const axisDecimals = scale.step < 0.1 ? 2 : scale.step < 1 ? 1 : 0;
+    for (const tick of scale.ticks) {
+      const y = yOf(tick);
       parts.push(
-        `<line class="grid-line" x1="${left}" y1="${y.toFixed(1)}" x2="${right}" y2="${y.toFixed(
-          1
-        )}"/>`,
-        `<text class="axis" x="${left - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${value.toFixed(
-          info.decimals
-        )}</text>`
+        `<line class="grid-line" x1="${left}" y1="${y.toFixed(1)}" x2="${right}" y2="${y.toFixed(1)}"/>`,
+        `<text class="axis" x="${left - 9}" y="${(y + 3.5).toFixed(1)}" text-anchor="end">${fmt(tick, axisDecimals)}</text>`,
       );
     }
-    for (let k = 1; k <= 3; k += 1) {
-      const x = left + (pw * k) / 4;
-      parts.push(
-        `<line class="grid-line" x1="${x.toFixed(1)}" y1="${top}" x2="${x.toFixed(
-          1
-        )}" y2="${bottom}"/>`
-      );
-    }
-    parts.push(
-      `<text class="axis" x="${left}" y="${height - 4}" text-anchor="start">${clock(t0)}</text>`,
-      `<text class="axis" x="${right}" y="${height - 4}" text-anchor="end">${clock(t1)}</text>`
-    );
+
+    const timeTicks = width > 500 ? [t0, t0 + timeSpan / 2, t1] : [t0, t1];
+    timeTicks.forEach((ts, index) => {
+      const anchor = index === 0 ? 'start' : index === timeTicks.length - 1 ? 'end' : 'middle';
+      parts.push(`<text class="axis" x="${xOf(ts).toFixed(1)}" y="${height - 6}" text-anchor="${anchor}">${clock(ts)}</text>`);
+    });
 
     for (const segment of segments) {
       if (segment.length < 2) continue;
-      const line = segment
-        .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-        .join(' ');
-      parts.push(
-        `<path d="${line} L${segment[segment.length - 1].x.toFixed(1)},${bottom} L${segment[0].x.toFixed(
-          1
-        )},${bottom} Z" fill="url(#${gradId})"/>`
-      );
+      const line = segment.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+      const first = segment[0];
+      const last = segment[segment.length - 1];
+      parts.push(`<path d="${line} L${last.x.toFixed(1)},${bottom} L${first.x.toFixed(1)},${bottom} Z" fill="url(#${gradientId})"/>`);
     }
     for (const segment of segments) {
-      if (segment.length < 2) continue;
-      const line = segment
-        .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-        .join(' ');
-      parts.push(
-        `<path class="series-line" d="${line}" style="stroke:${color}"/>`
-      );
+      if (segment.length === 1) {
+        const point = segment[0];
+        parts.push(`<circle class="last-dot data-point" cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="2.8" style="fill:${color}"/>`);
+        continue;
+      }
+      const line = segment.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+      parts.push(`<path class="series-line" d="${line}" style="stroke:${color}"/>`);
     }
 
     const lastPoint = points[points.length - 1];
     const lastX = xOf(lastPoint.ts);
     const lastY = yOf(lastPoint.v);
-    parts.push(
-      `<circle class="last-dot" cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(
-        1
-      )}" r="3.6" style="fill:${color}"/>`
-    );
+    parts.push(`<circle class="last-dot" cx="${lastX.toFixed(1)}" cy="${lastY.toFixed(1)}" r="4" style="fill:${color}"/>`);
 
-    const chipText = `${lastPoint.v.toFixed(info.decimals)} ${info.unit}`;
-    const chipWidth = Math.max(48, chipText.length * 6.4 + 14);
+    const chipText = `${fmt(lastPoint.v, info.decimals)} ${info.unit}`;
+    const chipWidth = Math.max(58, chipText.length * 7 + 16);
     const chipX = Math.max(left, right - chipWidth);
-    const chipY = top + 2;
+    const chipY = top;
     parts.push(
-      `<rect class="last-chip" x="${chipX.toFixed(1)}" y="${chipY}" width="${chipWidth.toFixed(
-        1
-      )}" height="20" rx="7" style="stroke:${color};stroke-opacity:.5"/>`,
-      `<text class="last-chip-text" x="${(chipX + 7).toFixed(1)}" y="${
-        chipY + 14
-      }" style="fill:${color}">${esc(chipText)}</text>`
-    );
-
-    parts.push(
+      `<rect class="last-chip" x="${chipX.toFixed(1)}" y="${chipY}" width="${chipWidth}" height="24" rx="8" style="stroke:${color};stroke-opacity:.5"/>`,
+      `<text class="last-chip-text" x="${chipX + 8}" y="${chipY + 16}" style="fill:${color}">${esc(chipText)}</text>`,
       `<line class="hover-line" x1="0" y1="${top}" x2="0" y2="${bottom}" visibility="hidden"/>`,
-      `<circle class="last-dot hover-dot" cx="0" cy="0" r="3.4" style="fill:${color}" visibility="hidden"/>`,
-      `</svg>`
+      `<circle class="last-dot hover-dot" cx="0" cy="0" r="4" style="fill:${color}" visibility="hidden"/>`,
+      '</svg>',
     );
 
-    host.innerHTML = parts.join('') + '<div class="chart-tip" role="status"></div>';
+    host.innerHTML = parts.join('') + '<div class="chart-tip" aria-hidden="true"></div>';
 
     const svg = host.querySelector('svg');
     const hoverLine = host.querySelector('.hover-line');
@@ -715,246 +627,149 @@
         hideHover();
         return;
       }
+
       let nearest = points[0];
       let best = Infinity;
-      for (const p of points) {
-        const px = xOf(p.ts);
-        const d = Math.abs(px - x);
-        if (d < best) {
-          best = d;
-          nearest = p;
+      for (const point of points) {
+        const distance = Math.abs(xOf(point.ts) - x);
+        if (distance < best) {
+          best = distance;
+          nearest = point;
         }
       }
-      const px = xOf(nearest.ts);
-      const py = yOf(nearest.v);
-      hoverLine.setAttribute('x1', px.toFixed(1));
-      hoverLine.setAttribute('x2', px.toFixed(1));
+
+      const pointX = xOf(nearest.ts);
+      const pointY = yOf(nearest.v);
+      hoverLine.setAttribute('x1', pointX.toFixed(1));
+      hoverLine.setAttribute('x2', pointX.toFixed(1));
       hoverLine.setAttribute('visibility', 'visible');
-      hoverDot.setAttribute('cx', px.toFixed(1));
-      hoverDot.setAttribute('cy', py.toFixed(1));
+      hoverDot.setAttribute('cx', pointX.toFixed(1));
+      hoverDot.setAttribute('cy', pointY.toFixed(1));
       hoverDot.setAttribute('visibility', 'visible');
-      tip.textContent = `${nearest.v.toFixed(info.decimals)} ${info.unit} · ${clock(
-        nearest.ts
-      )}`;
-      tip.style.left = `${clamp(px, 70, width - 70)}px`;
-      tip.style.top = `${py}px`;
+      tip.textContent = `${fmt(nearest.v, info.decimals)} ${info.unit} · ${clock(nearest.ts)} UTC`;
+      tip.style.insetInlineStart = `${clamp(pointX, 82, width - 82)}px`;
+      tip.style.insetBlockStart = `${pointY}px`;
       tip.classList.add('is-visible');
     });
     svg.addEventListener('pointerleave', hideHover);
   }
 
-  function renderSpark(host, values, colorVar) {
+  function renderSpark(host, series, colorVar) {
     if (!host) return;
     const width = Math.max(40, Math.round(host.clientWidth));
-    const height = 34;
-    if (values.length < 2) {
-      host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true"><line x1="0" y1="${
-        height / 2
-      }" x2="${width}" y2="${height / 2}" style="stroke:var(--grid)"/></svg>`;
+    const height = Math.max(30, Math.round(host.clientHeight));
+    const segments = segmentedPoints(series, 140);
+    const valid = segments.flat();
+
+    if (!valid.length) {
+      host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true"><line x1="0" y1="${height / 2}" x2="${width}" y2="${height / 2}" style="stroke:var(--grid)"/></svg>`;
       return;
     }
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const v of values) {
-      lo = Math.min(lo, v);
-      hi = Math.max(hi, v);
-    }
-    const span = hi - lo;
-    const pad = Math.abs(span) < 1e-9 ? 1 : span * 0.18;
-    lo -= pad;
-    hi += pad;
 
-    const count = values.length;
-    const stride = Math.max(1, Math.ceil(count / Math.max(2, width / 2)));
-    const pts = [];
-    for (let i = 0; i < count; i += stride) {
-      const x = (i / (count - 1)) * width;
-      const y = height - ((values[i] - lo) / (hi - lo)) * height;
-      pts.push([x, y]);
-    }
-    const lastY = height - ((values[count - 1] - lo) / (hi - lo)) * height;
-    if (pts[pts.length - 1][0] < width - 1) pts.push([width, lastY]);
+    const values = valid.map((point) => point.v);
+    let low = Math.min(...values);
+    let high = Math.max(...values);
+    const span = high - low;
+    const padding = Math.abs(span) < 1e-9 ? 1 : span * 0.18;
+    low -= padding;
+    high += padding;
 
-    const line = pts
-      .map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`)
-      .join(' ');
-    const area = `${line} L${width},${height} L0,${height} Z`;
-    const gradId = `spark-${host.id || 'x'}-${colorVar.replace(/[^a-z0-9]/gi, '')}`;
+    // El eje X usa tiempo real: los huecos por nulos o por cortes se ven como huecos.
+    const times = series.map((point) => point.ts);
+    const t0 = Math.min(...times);
+    const t1 = Math.max(...times);
+    const timeSpan = t1 - t0;
+    const xOf = (ts) => (timeSpan <= 0 ? width / 2 : ((ts - t0) / timeSpan) * width);
+    const yOf = (value) => height - 3 - ((value - low) / (high - low)) * (height - 6);
 
-    host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true">
-      <defs><linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${height}">
-        <stop offset="0" style="stop-color:var(${colorVar});stop-opacity:.32"/>
+    const gradientId = `spark-${host.id}`;
+    const parts = [`<defs><linearGradient id="${gradientId}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="${height}">
+        <stop offset="0" style="stop-color:var(${colorVar});stop-opacity:.28"/>
         <stop offset="1" style="stop-color:var(${colorVar});stop-opacity:0"/>
-      </linearGradient></defs>
-      <path d="${area}" fill="url(#${gradId})"/>
-      <path d="${line}" fill="none" style="stroke:var(${colorVar})" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
-      <circle cx="${width}" cy="${lastY.toFixed(1)}" r="2.4" style="fill:var(${colorVar})"/>
-    </svg>`;
+      </linearGradient></defs>`];
+
+    for (const segment of segments) {
+      const plotted = segment.map((point) => ({ x: xOf(point.ts), y: yOf(point.v) }));
+      if (plotted.length === 1) {
+        parts.push(`<circle cx="${plotted[0].x.toFixed(1)}" cy="${plotted[0].y.toFixed(1)}" r="1.8" style="fill:var(${colorVar})"/>`);
+        continue;
+      }
+      const line = plotted.map((point, index) => `${index === 0 ? 'M' : 'L'}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+      const area = `${line} L${plotted[plotted.length - 1].x.toFixed(1)},${height} L${plotted[0].x.toFixed(1)},${height} Z`;
+      parts.push(
+        `<path d="${area}" fill="url(#${gradientId})"/>`,
+        `<path d="${line}" fill="none" style="stroke:var(${colorVar})" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`,
+      );
+    }
+
+    const lastPoint = valid[valid.length - 1];
+    parts.push(`<circle cx="${xOf(lastPoint.ts).toFixed(1)}" cy="${yOf(lastPoint.v).toFixed(1)}" r="2.6" style="fill:var(${colorVar})"/>`);
+
+    host.innerHTML = `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true">${parts.join('')}</svg>`;
   }
 
-  function ringSvg({ value, unit, label, fraction, colorVar }) {
-    const f = clamp(Number.isFinite(fraction) ? fraction : 0, 0, 1);
-    const dash = (f * 75).toFixed(2);
-    const valueText = value === null || value === undefined ? '—' : value.toFixed(1);
-    const aria =
-      value === null || value === undefined
-        ? `${label}: sin datos`
-        : `${label}: ${valueText} ${unit}`;
-    return `<svg viewBox="0 0 124 140" role="img" aria-label="${esc(aria)}">
-      <g transform="rotate(135 62 62)">
-        <circle cx="62" cy="62" r="52" pathLength="100" fill="none"
-                style="stroke:var(--border-strong)" stroke-width="8" stroke-dasharray="75 100"/>
-        ${
-          f > 0.004
-            ? `<circle cx="62" cy="62" r="52" pathLength="100" fill="none"
-                       style="stroke:${colorVar}" stroke-width="8"
-                       stroke-dasharray="${dash} 100" stroke-linecap="round"/>`
-            : ''
-        }
-      </g>
-      <text class="ring-value" x="62" y="58">${esc(valueText)}</text>
-      <text class="ring-unit" x="62" y="74">${esc(unit)}</text>
-      <text class="ring-label" x="62" y="135">${esc(label)}</text>
-    </svg>`;
+  // ── Tablas accesibles ─────────────────────────────────────────────────
+
+  function readingsTableHtml(rows, { fullDate = true } = {}) {
+    const head = `<thead><tr><th>${fullDate ? 'Fecha y hora UTC' : 'Hora UTC'}</th><th class="num">Temp. °C</th><th class="num">Humedad %</th><th class="num">MQ A0</th><th class="num">MQ DO</th></tr></thead>`;
+    const body = rows.map((reading) => `<tr>
+      <td class="num time"><time datetime="${new Date(reading.ts).toISOString()}">${fullDate ? dateClock(reading.ts) : clock(reading.ts)}</time></td>
+      <td class="num">${fmt(reading.temp, 1)}</td>
+      <td class="num">${fmt(reading.hum, 1)}</td>
+      <td class="num">${fmt(reading.gas, 0)}</td>
+      <td class="num">${reading.mqDo === null || reading.mqDo === undefined ? '—' : reading.mqDo}</td>
+    </tr>`).join('');
+    return `<div class="table-wrap"><table><caption class="sr-only">Muestras recibidas</caption>${head}<tbody>${body}</tbody></table></div>`;
   }
 
-  function renderRings(temp, hum) {
-    el('rings').innerHTML = `<div class="ring">${ringSvg({
-      value: temp,
-      unit: '°C',
-      label: 'Temperatura',
-      fraction: temp === null ? 0 : (temp + 10) / 55,
-      colorVar: 'var(--temp)',
-    })}</div><div class="ring">${ringSvg({
-      value: hum,
-      unit: '%',
-      label: 'Humedad',
-      fraction: hum === null ? 0 : hum / 100,
-      colorVar: 'var(--hum)',
-    })}</div>`;
-  }
-
-  // ── Tablas ────────────────────────────────────────────────────────────
-
-  function tableHtml(rows, withCaption = true) {
-    const head =
-      '<thead><tr><th>Hora UTC</th><th>Temp. °C</th><th>Humedad %</th><th>MQ A0</th><th>MQ DO</th></tr></thead>';
-    const body = rows
-      .map(
-        (r) => `<tr>
-          <td class="num time">${clock(r.ts)}</td>
-          <td class="num">${fmt(r.temp, 1)}</td>
-          <td class="num">${fmt(r.hum, 1)}</td>
-          <td class="num">${fmt(r.gas, 0)}</td>
-          <td class="num">${r.mqDo === null || r.mqDo === undefined ? '—' : r.mqDo}</td>
-        </tr>`
-      )
-      .join('');
-    return `<div class="table-wrap"><table>${
-      withCaption ? '<caption class="sr-only">Muestras recibidas</caption>' : ''
-    }${head}<tbody>${body}</tbody></table></div>`;
+  function renderTrendData() {
+    const details = el('trendData');
+    if (!details.open) return;
+    const info = METRICS[state.metric];
+    const rows = seriesFor(state.metric, { gaps: true }).reverse();
+    if (!rows.length) {
+      el('trendDataTable').innerHTML = '<div class="empty"><strong>Sin datos</strong><span>No hay muestras para esta métrica.</span></div>';
+      return;
+    }
+    const body = rows.map((point) => {
+      const missing = point.v === null || point.v === undefined;
+      return `<tr${missing ? ' class="is-gap"' : ''}>
+      <td class="num time"><time datetime="${new Date(point.ts).toISOString()}">${dateClock(point.ts)}</time></td>
+      <td class="num">${missing ? '—' : fmt(point.v, info.decimals)}</td>
+    </tr>`;
+    }).join('');
+    el('trendDataTable').innerHTML = `<div class="table-wrap"><table><caption class="sr-only">Datos de ${esc(info.label)}</caption><thead><tr><th>Fecha y hora UTC</th><th class="num">${esc(info.label)} · ${esc(info.unit)}</th></tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
   function renderData() {
     const total = state.readings.length;
-    el('dataMeta').textContent = `${total} lecturas · exportación CSV con época UTC${
-      state.demo ? ' · datos de ejemplo' : ''
-    }`;
-    const box = el('dataCard');
-    const previousWrap = box.querySelector('.table-wrap');
+    el('dataMeta').textContent = `${fmt(total)} ${total === 1 ? 'lectura almacenada' : 'lecturas almacenadas'}${state.demo ? ' · datos de ejemplo' : ''}`;
+    const host = el('dataCard');
+    const previousWrap = host.querySelector('.table-wrap');
     const previousScroll = previousWrap ? previousWrap.scrollTop : 0;
 
     if (!total) {
-      box.innerHTML =
-        '<div class="empty"><strong>Sin datos</strong>Conecta la API del servidor o activa la demo para ver muestras.</div>';
+      host.innerHTML = '<div class="empty"><strong>Sin datos</strong><span>Recibe lecturas desde la API o activa la demo en el panel.</span></div>';
+      renderStatus();
       return;
     }
-    const rows = state.readings.slice(-MAX_TABLE_ROWS).reverse();
-    box.innerHTML =
-      tableHtml(rows) +
-      (total > MAX_TABLE_ROWS
-        ? `<p class="table-note">Mostrando ${MAX_TABLE_ROWS} de ${total} muestras. La exportación CSV incluye todas.</p>`
+
+    host.innerHTML = readingsTableHtml(state.readings.slice(-MAX_TABLE_ROWS).reverse())
+      + (total > MAX_TABLE_ROWS
+        ? `<p class="table-note">Mostrando ${fmt(MAX_TABLE_ROWS)} de ${fmt(total)} muestras. El CSV incluye todas.</p>`
         : '');
-
-    const nextWrap = box.querySelector('.table-wrap');
+    const nextWrap = host.querySelector('.table-wrap');
     if (nextWrap) nextWrap.scrollTop = previousScroll;
-  }
-
-  // ── Servidores ────────────────────────────────────────────────────────
-
-  function renderServers() {
-    const box = el('serversCard');
-    if (!box) return;
-    if (!state.config.servers.length) {
-      box.innerHTML =
-        '<div class="empty"><strong>No hay servidores configurados todavía.</strong>Añade la IP de la Raspberry Pi 4 para probar la conectividad.</div>';
-      return;
-    }
-    box.innerHTML = state.config.servers
-      .map((s, i) => {
-        const result = state.probeResults.get(i);
-        return `<div class="server-row" data-index="${i}">
-          <input class="server-name" data-field="name" value="${esc(s.name)}"
-                 aria-label="Nombre del servidor ${i + 1}" placeholder="nombre">
-          <input class="server-url" data-field="url" value="${esc(s.url)}"
-                 aria-label="URL del servidor ${i + 1}" placeholder="http://192.168.1.50:8080"
-                 spellcheck="false" inputmode="url">
-          <button class="btn" type="button" data-action="test" data-index="${i}">Probar</button>
-          <button class="btn btn-danger" type="button" data-action="delete" data-index="${i}">Eliminar</button>
-          ${
-            result
-              ? `<div class="server-result ${result.ok ? 'is-ok' : 'is-error'}">Resultado: ${esc(
-                  result.text
-                )}</div>`
-              : ''
-          }
-        </div>`;
-      })
-      .join('');
-  }
-
-  async function testServer(index) {
-    const server = state.config.servers[index];
-    if (!server || !server.url.trim()) {
-      state.probeResults.set(index, { ok: false, text: 'URL vacía' });
-      renderServers();
-      return;
-    }
-    state.probeResults.set(index, { ok: true, text: 'Probando…' });
-    renderServers();
-    const started = performance.now();
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4000);
-      try {
-        await fetch(normalizeApiUrl(server.url), {
-          mode: 'no-cors',
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-      state.probeResults.set(index, {
-        ok: true,
-        text: `OK — ${Math.round(performance.now() - started)} ms (alcance, sin CORS)`,
-      });
-      log(`Servidor "${server.name}" responde`);
-    } catch (error) {
-      const reason = error.name === 'AbortError' ? 'tiempo de espera agotado' : error.message;
-      state.probeResults.set(index, { ok: false, text: `Sin conexión: ${reason}` });
-      log(`Servidor "${server.name}" no responde: ${reason}`);
-    }
-    renderServers();
+    renderStatus();
   }
 
   // ── API ───────────────────────────────────────────────────────────────
 
   function normalizeApiUrl(value) {
-    let s = String(value || '').trim();
-    if (!s) return '';
-    if (!/^https?:\/\//i.test(s)) s = `http://${s}`;
-    return s.replace(/\/+$/, '');
+    let url = String(value || '').trim();
+    if (!url) return '';
+    if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
+    return url.replace(/\/+$/, '');
   }
 
   function apiBase() {
@@ -963,6 +778,7 @@
 
   async function fetchJson(url, timeoutMs = 5000) {
     const controller = new AbortController();
+    state.pollController = controller;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
@@ -973,29 +789,76 @@
       throw error;
     } finally {
       clearTimeout(timer);
+      if (state.pollController === controller) state.pollController = null;
     }
   }
 
   async function pollReadings() {
-    if (state.pollBusy || state.demo) return false;
-    const base = apiBase();
-    if (!base) return false;
+    if (state.pollBusy || state.demo || !apiBase()) return false;
+    const version = ++state.pollVersion;
     state.pollBusy = true;
+    renderStatus();
     try {
-      const payload = await fetchJson(`${base}/api/readings?limit=500`, 5000);
-      const list = normalizeReadings(payload);
-      const added = addReadings(list);
-      setLinkState('live', added ? `${added} muestras nuevas recibidas` : null);
+      const payload = await fetchJson(`${apiBase()}/api/readings?limit=500`, 5000);
+      if (version !== state.pollVersion || state.demo) return false;
+      const added = addReadings(normalizeReadings(payload));
+      state.linkState = 'live';
+      state.lastError = '';
       if (added) refreshDataUI();
-      else renderTopbar();
+      else renderStatus();
       return true;
     } catch (error) {
-      setLinkState('error', `Sin conexión con la API: ${error.message}`);
+      // Una respuesta de una conexión ya cancelada no debe pisar el estado actual.
+      if (version !== state.pollVersion || state.demo) return false;
+      state.linkState = 'error';
+      state.lastError = error.message;
       refreshDataUI();
       return false;
     } finally {
-      state.pollBusy = false;
+      if (version === state.pollVersion) {
+        state.pollBusy = false;
+        renderStatus();
+      }
     }
+  }
+
+  async function connectApi() {
+    if (state.demo) {
+      showNotice('Sal de la demo antes de conectar la API');
+      return false;
+    }
+    if (!apiBase()) {
+      showNotice('No hay una API configurada');
+      return false;
+    }
+
+    stopPolling({ silent: true });
+    state.linkState = 'connecting';
+    state.lastError = '';
+    renderStatus();
+    const ok = await pollReadings();
+    if (!state.demo && apiBase()) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = setInterval(pollReadings, Math.max(2000, state.config.intervalMs));
+    }
+    renderStatus();
+    return ok;
+  }
+
+  function stopPolling({ silent = false } = {}) {
+    const wasPolling = Boolean(state.pollTimer);
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+    // Invalida respuestas en vuelo para que no contaminen demo o una nueva conexión.
+    state.pollVersion += 1;
+    if (state.pollController) {
+      state.pollController.abort();
+      state.pollController = null;
+    }
+    state.pollBusy = false;
+    if (state.linkState !== 'idle') state.linkState = 'idle';
+    if (wasPolling && !silent) showNotice('Actualización automática detenida');
+    renderStatus();
   }
 
   async function autoDetectApi() {
@@ -1003,228 +866,98 @@
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
     try {
-      const response = await fetch('/health', {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
+      const response = await fetch('/health', { cache: 'no-store', signal: controller.signal });
       if (!response.ok) return;
       const data = await response.json().catch(() => null);
       if (!data || data.status !== 'ok') return;
+      if (state.demo) return;
       state.config.apiUrl = location.origin;
       saveConfig({ silent: true });
-      el('apiUrl').value = state.config.apiUrl;
-      log(`API local detectada: ${location.origin}`);
-      connectApi();
+      await connectApi();
     } catch {
-      // Servidor estático sin API: se queda en modo vacío/demo.
+      // Un servidor estático sin API permanece en modo vacío/demo.
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async function testApi() {
-    const base = apiBase();
-    if (!base) {
-      showNotice('Configura la URL de la API primero');
+  async function refreshNow() {
+    if (state.demo || state.pollBusy) return;
+    if (!apiBase()) {
+      showNotice('No hay una API configurada');
       return;
     }
-    state.config.apiUrl = base;
-    el('apiUrl').value = base;
-    saveConfig({ silent: true });
-    showNotice('Probando la API…');
-    const started = performance.now();
-    try {
-      await fetchJson(`${base}/health`, 4000);
-      showNotice(`API accesible — ${Math.round(performance.now() - started)} ms`);
-      log('Prueba de API correcta');
-    } catch (error) {
-      showNotice(`Sin conexión: ${error.message}`);
-      log(`Prueba de API fallida: ${error.message}`);
-    }
+    const ok = state.pollTimer ? await pollReadings() : await connectApi();
+    if (ok) showNotice('Lecturas actualizadas');
   }
 
-  async function connectApi() {
-    if (state.demo) {
-      showNotice('Sal de la demo antes de conectar la API');
-      return;
-    }
-    const base = apiBase();
-    if (!base) {
-      showNotice('Configura la URL de la API en Enlace');
-      setTab('link');
-      return;
-    }
-    state.config.apiUrl = base;
-    saveConfig({ silent: true });
-    stopPolling({ silent: true });
-    setLinkState('connecting', 'Conectando con la API…');
-    renderLink();
-    await pollReadings();
-    state.pollTimer = setInterval(pollReadings, Math.max(2000, state.config.intervalMs));
-    renderTopbar();
-    renderLink();
-  }
-
-  function stopPolling({ silent = false } = {}) {
-    const wasPolling = Boolean(state.pollTimer);
-    clearInterval(state.pollTimer);
-    state.pollTimer = null;
-    if (state.linkState !== 'idle') setLinkState('idle', silent ? null : 'Enlace detenido');
-    if (wasPolling && !silent) showNotice('Enlace detenido');
-    renderTopbar();
-    renderLink();
-  }
-
-  // ── Demo ──────────────────────────────────────────────────────────────
+  // ── Demo explícita y volátil ──────────────────────────────────────────
 
   function generateDemo() {
     const now = Date.now();
-    const total = 180;
     const interval = Math.max(1000, state.config.intervalMs);
     const baseKey = `demo-${now}`;
-    const out = [];
-    for (let i = 0; i < total; i += 1) {
-      const phase = i / 18;
-      const ts = now - (total - 1 - i) * interval;
-      out.push({
+    const readings = [];
+    for (let index = 0; index < DEMO_TOTAL; index += 1) {
+      const phase = index / 18;
+      const ts = now - (DEMO_TOTAL - 1 - index) * interval;
+      readings.push({
         ts,
-        temp: 23.4 + Math.sin(phase) * 1.8 + i * 0.0075,
+        temp: 23.4 + Math.sin(phase) * 1.8 + index * 0.0075,
         hum: 58 - Math.sin(phase) * 9,
-        gas: Math.round(1180 + Math.cos(phase) * 120 + i * 0.9),
-        mqDo: i % 47 === 0 ? 1 : 0,
-        seq: i,
-        key: `${baseKey}-${i}`,
+        gas: Math.round(1180 + Math.cos(phase) * 120 + index * 0.9),
+        mqDo: index % 47 === 0 ? 1 : 0,
+        seq: index,
+        key: `${baseKey}-${index}`,
       });
     }
-    return out;
+    return readings;
   }
 
   function seedDemo() {
-    if (state.pollTimer) stopPolling({ silent: true });
+    stopPolling({ silent: true });
     state.readings = [];
     state.startedAt = null;
+    state.lastError = '';
     addReadings(generateDemo());
     state.demo = true;
     state.startedAt = state.readings[0].ts;
     syncDemoButton();
-    log('Modo demo: 180 muestras sintéticas (no son datos reales)');
   }
 
   async function toggleDemo() {
     if (!state.demo && state.readings.length) {
-      const ok = await askConfirm({
+      const accepted = await askConfirm({
         title: 'Activar demo',
         body: `Se reemplazarán las ${state.readings.length} muestras actuales por datos de ejemplo. Exporta antes si las necesitas.`,
         okLabel: 'Activar demo',
       });
-      if (!ok) return;
+      if (!accepted) return;
     }
+
     if (state.demo) {
       state.demo = false;
       state.readings = [];
       state.startedAt = null;
       syncDemoButton();
-      log('Demo desactivada; se descartaron los datos de ejemplo');
       showNotice('Demo desactivada');
+      renderAll();
+      if (apiBase()) await connectApi();
     } else {
       seedDemo();
       showNotice('Demo activa · datos de ejemplo');
+      renderAll();
     }
-    renderAll();
   }
 
   function syncDemoButton() {
     const button = el('btnDemo');
-    button.textContent = state.demo ? 'Salir de demo' : 'Ver demo';
+    button.innerHTML = `${icon('demo')}${state.demo ? 'Salir de demo' : 'Ver demo'}`;
     button.setAttribute('aria-pressed', String(state.demo));
-    button.classList.toggle('btn-demo-active', state.demo);
+    button.classList.toggle('button-demo-active', state.demo);
   }
 
-  // ── Configuración / formularios ───────────────────────────────────────
-
-  function syncConfigFromInputs() {
-    state.config.pins.dht22 = clamp(numOrNull(el('pinDht').value) ?? 4, 0, 39);
-    state.config.pins.mqA0 = clamp(numOrNull(el('pinA0').value) ?? 34, 0, 39);
-    state.config.pins.mqDo = clamp(numOrNull(el('pinDo').value) ?? 25, 0, 39);
-    state.config.intervalMs = clamp(numOrNull(el('intervalMs').value) ?? 5000, 2000, 600000);
-    state.config.apiUrl = normalizeApiUrl(el('apiUrl').value);
-    const ssid = document.getElementById('ssid');
-    if (ssid) state.config.ssid = ssid.value;
-  }
-
-  function applyConfigToInputs() {
-    el('pinDht').value = state.config.pins.dht22;
-    el('pinA0').value = state.config.pins.mqA0;
-    el('pinDo').value = state.config.pins.mqDo;
-    el('intervalMs').value = state.config.intervalMs;
-    el('apiUrl').value = state.config.apiUrl;
-    const ssid = document.getElementById('ssid');
-    if (ssid) ssid.value = state.config.ssid;
-    renderIntervalHuman();
-  }
-
-  function renderIntervalHuman() {
-    const ms = clamp(numOrNull(el('intervalMs').value) ?? 5000, 2000, 600000);
-    el('intervalHuman').textContent = `${(ms / 1000).toFixed(1)} s · ${Math.round(
-      60000 / ms
-    )}/min`;
-  }
-
-  function configPayload() {
-    syncConfigFromInputs();
-    return {
-      cmd: 'config',
-      dht22_pin: state.config.pins.dht22,
-      mq_a0_pin: state.config.pins.mqA0,
-      mq_do_pin: state.config.pins.mqDo,
-      interval_ms: state.config.intervalMs,
-    };
-  }
-
-  function renderLink() {
-    $$('.mode-card').forEach((card) => {
-      const active = card.dataset.link === state.config.link;
-      card.classList.toggle('is-selected', active);
-      card.setAttribute('aria-pressed', String(active));
-    });
-
-    const detail = el('linkDetail');
-    if (state.config.link === 'cable') {
-      detail.innerHTML = `<h2 class="card-title">Enlace serie · Cable (USB)</h2>
-        <p class="card-sub">El puerto serie se abre en la app de escritorio.</p>
-        <div class="inset mt10">
-          El navegador no puede leer <code>/dev/ttyUSB0</code>. Usa la app de escritorio para
-          conectar el ESP32 por cable. Esta web consume la API HTTP del servidor.
-        </div>`;
-    } else if (state.config.link === 'ble') {
-      detail.innerHTML = `<h2 class="card-title">Bluetooth LE</h2>
-        <p class="card-sub">Pendiente para v0.2.</p>
-        <div class="inset mt10">
-          El escaneo BLE y las notificaciones GATT se implementarán en la app de escritorio.
-          Mientras tanto, usa el enlace Cable o la API del servidor.
-        </div>`;
-    } else {
-      detail.innerHTML = `<h2 class="card-title">Wi-Fi</h2>
-        <p class="card-sub">Aprovisionamiento del ESP32.</p>
-        <div class="field field-wide">
-          <label for="ssid">SSID</label>
-          <input id="ssid" type="text" value="${esc(state.config.ssid)}" placeholder="nombre de la red">
-        </div>
-        <div class="inset mt10">
-          Pendiente para v0.2: aprovisionamiento Wi-Fi y envío HTTP/MQTT al servidor.
-        </div>`;
-    }
-
-    el('apiUrl').value = state.config.apiUrl;
-    el('btnApiConnect').textContent = state.pollTimer ? 'Desconectar' : 'Conectar';
-    syncPills();
-  }
-
-  function refreshDataUI() {
-    renderTopbar();
-    if (state.tab === 'panel') renderPanel();
-    else if (state.tab === 'data') renderData();
-  }
+  // ── Exportación y limpieza de la sesión ───────────────────────────────
 
   function exportCsv() {
     if (!state.readings.length) {
@@ -1232,28 +965,27 @@
       return;
     }
     const lines = ['epoch,temperatura_c,humedad_pct,mq_a0,mq_do'];
-    for (const r of state.readings) {
-      lines.push(
-        [
-          Math.floor(r.ts / 1000),
-          r.temp === null ? '' : r.temp.toFixed(2),
-          r.hum === null ? '' : r.hum.toFixed(2),
-          r.gas === null ? '' : Math.round(r.gas),
-          r.mqDo === null ? '' : r.mqDo,
-        ].join(',')
-      );
+    for (const reading of state.readings) {
+      lines.push([
+        Math.floor(reading.ts / 1000),
+        reading.temp === null ? '' : reading.temp.toFixed(2),
+        reading.hum === null ? '' : reading.hum.toFixed(2),
+        reading.gas === null ? '' : Math.round(reading.gas),
+        reading.mqDo === null || reading.mqDo === undefined ? '' : reading.mqDo,
+      ].join(','));
     }
+
     const blob = new Blob([`${lines.join('\n')}\n`], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
+    const date = new Date().toISOString().slice(0, 10);
     link.href = url;
-    link.download = 'sensornode-datos.csv';
+    link.download = `sensornode-${state.demo ? 'demo-' : ''}${date}.csv`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1200);
-    log(`${state.readings.length} muestras exportadas a CSV`);
-    showNotice('CSV descargado');
+    showNotice(state.demo ? 'CSV de demo descargado' : 'CSV descargado');
   }
 
   async function clearData() {
@@ -1262,26 +994,26 @@
       return;
     }
     const confirmed = await askConfirm({
-      title: 'Limpiar datos',
-      body: `Se borrarán ${state.readings.length} muestras de esta sesión. La exportación CSV dejará de incluirlas.`,
-      okLabel: 'Limpiar',
+      title: 'Limpiar sesión',
+      body: `Se borrarán ${state.readings.length} muestras de esta sesión. El servidor no se modifica; las lecturas que siga devolviendo la API pueden volver a aparecer.`,
+      okLabel: 'Limpiar sesión',
     });
     if (!confirmed) return;
-    const wasDemo = state.demo;
+
     state.readings = [];
     state.startedAt = null;
     state.demo = false;
     syncDemoButton();
     renderAll();
-    log(`Datos borrados de la sesión${wasDemo ? ' (demo)' : ''}`);
-    showNotice('Datos borrados');
+    showNotice('Datos borrados de la sesión');
   }
 
   function askConfirm({ title, body, okLabel }) {
     el('confirmTitle').textContent = title;
     el('confirmBody').textContent = body;
     el('confirmOk').textContent = okLabel || 'Confirmar';
-    openModal('confirmDialog');
+    const dialog = el('confirmDialog');
+    if (!dialog.open) dialog.showModal();
     return new Promise((resolve) => {
       confirmResolve = resolve;
     });
@@ -1295,181 +1027,50 @@
     resolve(value);
   }
 
-  // ── Eventos ───────────────────────────────────────────────────────────
+  // ── Eventos e inicio ──────────────────────────────────────────────────
+
+  function refreshDataUI() {
+    if (state.tab === 'panel') renderPanel();
+    else renderData();
+    renderStatus();
+  }
+
+  function renderAll() {
+    if (state.tab === 'panel') renderPanel();
+    else renderData();
+    renderStatus();
+  }
 
   function bindStaticEvents() {
-    $$('.nav-item').forEach((button) => {
-      button.addEventListener('click', () => setTab(button.dataset.tab));
-    });
-
-    $$('[data-set-theme]').forEach((button) => {
-      button.addEventListener('click', () => applyTheme(button.dataset.setTheme));
-    });
+    $$('.nav-item').forEach((button) => button.addEventListener('click', () => setTab(button.dataset.tab)));
+    $$('[data-goto]').forEach((button) => button.addEventListener('click', () => setTab(button.dataset.goto)));
+    $$('[data-set-theme]').forEach((button) => button.addEventListener('click', () => applyTheme(button.dataset.setTheme)));
 
     $$('[data-metric]').forEach((button) => {
       button.addEventListener('click', () => {
         state.metric = button.dataset.metric;
-        $$('[data-metric]').forEach((b) => {
-          const active = b.dataset.metric === state.metric;
-          b.classList.toggle('is-active', active);
-          b.setAttribute('aria-pressed', String(active));
+        $$('[data-metric]').forEach((candidate) => {
+          const active = candidate.dataset.metric === state.metric;
+          candidate.classList.toggle('is-active', active);
+          candidate.setAttribute('aria-pressed', String(active));
         });
         renderTrend();
         renderTrendStats();
+        renderTrendData();
       });
-    });
-
-    $$('[data-goto]').forEach((button) => {
-      button.addEventListener('click', () => setTab(button.dataset.goto));
     });
 
     el('btnDemo').addEventListener('click', toggleDemo);
     el('btnExport').addEventListener('click', exportCsv);
     el('btnExport2').addEventListener('click', exportCsv);
     el('btnClear').addEventListener('click', clearData);
-    el('btnSave').addEventListener('click', () => {
-      syncConfigFromInputs();
-      applyConfigToInputs();
-      if (saveConfig()) {
-        log('Configuración guardada en localStorage');
-        showNotice('Configuración guardada');
-      }
-    });
+    el('btnRefresh').addEventListener('click', refreshNow);
+    el('btnRetry').addEventListener('click', refreshNow);
+    el('trendData').addEventListener('toggle', renderTrendData);
 
-    el('btnLogToggle').addEventListener('click', () => {
-      state.logOpen = !state.logOpen;
-      el('logLines').hidden = !state.logOpen;
-      el('btnLogToggle').textContent = state.logOpen ? 'Ocultar' : 'Mostrar';
-      el('btnLogToggle').setAttribute('aria-expanded', String(state.logOpen));
-    });
-
-    el('btnTopDisconnect').addEventListener('click', () => stopPolling());
-
-    // Configuración
-    [el('pinDht'), el('pinA0'), el('pinDo')].forEach((input) => {
-      input.addEventListener('input', () => {
-        syncConfigFromInputs();
-        saveDebounced();
-      });
-      input.addEventListener('change', () => {
-        syncConfigFromInputs();
-        input.value = input === el('pinDht')
-          ? state.config.pins.dht22
-          : input === el('pinA0')
-            ? state.config.pins.mqA0
-            : state.config.pins.mqDo;
-        saveConfig({ silent: true });
-      });
-    });
-
-    el('intervalMs').addEventListener('input', () => {
-      renderIntervalHuman();
-      syncConfigFromInputs();
-      saveDebounced();
-    });
-    el('intervalMs').addEventListener('change', () => {
-      syncConfigFromInputs();
-      el('intervalMs').value = state.config.intervalMs;
-      renderIntervalHuman();
-      saveConfig({ silent: true });
-    });
-
-    el('btnSendConfig').addEventListener('click', () => {
-      const payload = JSON.stringify(configPayload(), null, 2);
-      el('jsonBody').textContent = payload;
-      el('jsonDialog').showModal();
-      showNotice('El enlace serie solo está disponible en la app de escritorio');
-      log('Envío serie no disponible en la web; payload mostrado para copiar');
-    });
-
-    el('btnViewJson').addEventListener('click', () => {
-      el('jsonBody').textContent = JSON.stringify(configPayload(), null, 2);
-      openModal('jsonDialog');
-    });
-
-    // API
-    el('apiUrl').addEventListener('change', () => {
-      state.config.apiUrl = normalizeApiUrl(el('apiUrl').value);
-      el('apiUrl').value = state.config.apiUrl;
-      saveConfig({ silent: true });
-    });
-    el('apiUrl').addEventListener('input', () => {
-      state.config.apiUrl = el('apiUrl').value;
-      saveDebounced();
-    });
-    el('btnApiTest').addEventListener('click', testApi);
-    el('btnApiConnect').addEventListener('click', () => {
-      if (state.pollTimer) stopPolling();
-      else connectApi();
-    });
-
-    // Modo de enlace
-    $$('.mode-card').forEach((card) => {
-      card.addEventListener('click', () => {
-        state.config.link = card.dataset.link;
-        saveConfig({ silent: true });
-        renderLink();
-        log(`Modo de enlace: ${card.querySelector('strong').textContent}`);
-      });
-    });
-
-    el('linkDetail').addEventListener('input', (event) => {
-      if (event.target && event.target.id === 'ssid') {
-        state.config.ssid = event.target.value;
-        saveDebounced();
-      }
-    });
-
-    // Servidores
-    el('btnAddServer').addEventListener('click', () => {
-      state.config.servers.push({
-        name: `Servidor ${state.config.servers.length + 1}`,
-        url: '',
-      });
-      saveConfig({ silent: true });
-      renderServers();
-      log('Servidor añadido');
-    });
-
-    el('serversCard').addEventListener('input', (event) => {
-      const row = event.target.closest('.server-row');
-      if (!row) return;
-      const index = Number(row.dataset.index);
-      const field = event.target.dataset.field;
-      if (!field || !state.config.servers[index]) return;
-      state.config.servers[index][field] = event.target.value;
-      saveDebounced();
-    });
-
-    el('serversCard').addEventListener('click', async (event) => {
-      const button = event.target.closest('[data-action]');
-      if (!button) return;
-      const index = Number(button.dataset.index);
-      if (button.dataset.action === 'test') {
-        testServer(index);
-      } else if (button.dataset.action === 'delete') {
-        const server = state.config.servers[index];
-        if (!server) return;
-        const ok = await askConfirm({
-          title: 'Eliminar servidor',
-          body: `Se eliminará "${server.name || 'Servidor'}" de la lista local.`,
-          okLabel: 'Eliminar',
-        });
-        if (!ok) return;
-        state.config.servers.splice(index, 1);
-        state.probeResults.clear();
-        saveConfig({ silent: true });
-        renderServers();
-        log(`Servidor "${server.name}" eliminado`);
-      }
-    });
-
-    // Diálogos
     $$('[data-close]').forEach((button) => {
       button.addEventListener('click', () => {
-        const dialog = el(button.dataset.close);
         if (button.dataset.close === 'confirmDialog') resolveConfirm(false);
-        else if (dialog) dialog.close();
       });
     });
     el('confirmOk').addEventListener('click', () => resolveConfirm(true));
@@ -1491,50 +1092,29 @@
     });
   }
 
-  function renderAll() {
-    renderTopbar();
-    if (state.tab === 'panel') renderPanel();
-    else if (state.tab === 'data') renderData();
-    else if (state.tab === 'servers') renderServers();
-    else if (state.tab === 'link') renderLink();
-    renderLog();
-  }
-
   function init() {
     const params = new URLSearchParams(window.location.search);
     const themeParam = params.get('theme');
     const hasThemeParam = themeParam === 'light' || themeParam === 'dark';
-    applyTheme(hasThemeParam ? themeParam : state.config.theme, {
-      persist: hasThemeParam,
-    });
+    applyTheme(hasThemeParam ? themeParam : state.config.theme, { persist: hasThemeParam });
 
     bindStaticEvents();
-
     const apiParam = params.get('api');
-    if (apiParam) {
-      state.config.apiUrl = normalizeApiUrl(apiParam);
-      saveConfig({ silent: true });
-    }
+    if (apiParam) state.config.apiUrl = normalizeApiUrl(apiParam);
+    // Limpia claves de versiones anteriores y conserva solo las preferencias de lectura.
+    saveConfig({ silent: true });
 
-    applyConfigToInputs();
     syncDemoButton();
-
     if (params.get('demo') === '1') seedDemo();
 
     const tabParam = params.get('tab');
     setTab(TABS[tabParam] ? tabParam : 'panel');
 
-    if (params.get('connect') === '1' && state.config.apiUrl && !state.demo) {
-      connectApi();
-    } else if (!state.demo && !state.config.apiUrl) {
-      autoDetectApi();
-    }
-
-    log('SensorNode RS · interfaz web lista');
-    if (state.demo) {
-      log('Datos de ejemplo activos: no son lecturas reales');
-    } else if (!state.config.apiUrl) {
-      log('Sin API configurada. Puedes revisar el diseño con «Ver demo».');
+    if (params.get('connect') === '1' && apiBase() && !state.demo) connectApi();
+    else if (!state.demo) {
+      // Con una API guardada se reconecta sola al recargar; sin ella se autodetecta.
+      if (apiBase()) connectApi();
+      else autoDetectApi();
     }
 
     requestAnimationFrame(() => {
@@ -1542,9 +1122,6 @@
     });
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();

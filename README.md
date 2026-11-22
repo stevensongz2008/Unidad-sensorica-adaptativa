@@ -37,7 +37,7 @@ El sistema separa la **configuración y transporte local** (en tu equipo) del **
 | App de escritorio (Rust + egui) | ✅ v0.2 — enlaces Cable/BLE/Wi-Fi, configuración Wi-Fi/BLE, dashboard, CSV |
 | Firmware ESP32 (C++ / arduino-cli) | ✅ v0.2 compilado — DHT22 + MQ, serie + BLE NUS + Wi-Fi HTTP, NVS · **sin probar en hardware** |
 | Servidor Raspberry Pi (ingesta + DB) | ✅ v0.2 — FastAPI + SQLite en contenedor Podman; desplegado en la Pi 4 (puerto 8080) |
-| Dashboard web | ✅ v0.2 — misma estética que la app, demo explícita y API en el mismo origen |
+| Dashboard web | ✅ v0.2 — solo monitoreo (Panel y Datos), diseño propio, demo explícita y API en el mismo origen |
 | Cloudflare Tunnel | ✅ v0.2 — Quick Tunnel opcional; URL temporal impresa en la terminal (sin autenticación) |
 
 Todo lo marcado ✅ está implementado y probado en la medida indicada; lo marcado ⬜ no existe todavía.
@@ -64,8 +64,10 @@ painter de egui en `app/src/charts.rs`. Los datos ausentes se muestran como huec
 guiones, nunca como ceros inventados.
 
 La configuración persiste en `~/.config/sensornode-rs/config.json` (tema, pines,
-Wi-Fi, URL y nombre BLE). El archivo se crea con permisos `0600` porque puede contener
-la contraseña Wi-Fi. El protocolo completo (serie, BLE y Wi-Fi) está en
+Wi-Fi, URL y nombre BLE). El archivo puede contener la contraseña Wi-Fi y **la app no
+fija permisos `0600`**: se escribe con el umask del usuario. Si te preocupa, restringe
+el archivo a mano (`chmod 600 ~/.config/sensornode-rs/config.json`). El protocolo
+completo (serie, BLE y Wi-Fi) está en
 [`docs/protocolo-serie.md`](docs/protocolo-serie.md).
 
 El cliente BLE usa `btleplug`; en Linux necesita D-Bus/BlueZ y `libdbus-1-dev` para
@@ -201,13 +203,14 @@ Limitaciones y seguridad:
 
 ## Dashboard web
 
-`web/` — frontend estático (HTML + CSS + JavaScript, sin dependencias) con la misma
-paleta, tipografía y componentes que la app de escritorio.
+`web/` — frontend estático (HTML + CSS + JavaScript, sin dependencias) centrado
+exclusivamente en **monitoreo**. La configuración del ESP32, los enlaces USB/BLE/Wi-Fi,
+los servidores y el registro técnico pertenecen a la app de escritorio y no aparecen aquí.
 
-- **Panel** — KPI de temperatura, humedad, gas y muestras; tendencia con selector de
-  métrica, anillos de estado actual y últimas muestras.
-- **Configuración**, **Enlace**, **Servidores** y **Datos** con la misma estructura
-  que la app.
+- **Panel** — tarjetas de temperatura, humedad y gas con la última muestra y su
+  mínimo/máximo de la ventana; tendencia con selector de métrica, estado de la lectura
+  y últimas muestras.
+- **Datos** — historial de muestras recibidas y exportación a CSV.
 - Tema claro/oscuro persistido en `localStorage`.
 - **Demo explícita** (botón o `?demo=1`): las muestras sintéticas se marcan como DEMO
   y nunca se mezclan con lecturas reales.
@@ -222,7 +225,8 @@ python3 -m http.server 8080
 ```
 
 Si se sirve desde el contenedor, la web detecta `/health` en el mismo origen y se
-conecta sola a la API. El contrato, CORS y el modo demo están en
+conecta sola a la API; si ya hay una URL guardada, se reconecta al recargar. El
+contrato, CORS y el modo demo están en
 [`web/README.md`](web/README.md). El servicio de ingesta y el contenedor se describen
 en [`container/README.md`](container/README.md).
 

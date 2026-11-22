@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>SensorNode RS · Panel</title>
-  <meta name="description" content="Panel web de la unidad sensorial ESP32: temperatura, humedad y gas MQ.">
+  <title>SensorNode RS · Panel ambiental</title>
+  <meta name="description" content="Monitor web de la unidad sensorial ESP32: temperatura, humedad y gas MQ.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <script>
     /* Resuelve el tema antes del primer pintado: ?theme=light|dark o localStorage. */
@@ -26,429 +26,300 @@
   <link rel="stylesheet" href="styles.css?v=0.2.0">
 </head>
 <body>
-  <!-- Símbolos de iconos: mismo trazo geométrico que la app de escritorio -->
   <svg class="sprite" aria-hidden="true" focusable="false">
-    <symbol id="i-brand" viewBox="0 0 20 20">
-      <path d="M6 14.5V9M10 14.5V4.5M14 14.5V7.5" fill="none" stroke="currentColor"
+    <symbol id="i-brand" viewBox="0 0 24 24">
+      <path d="M7 18v-7M12 18V5M17 18v-9" fill="none" stroke="currentColor"
             stroke-width="2.4" stroke-linecap="round"/>
     </symbol>
-    <symbol id="i-panel" viewBox="0 0 20 20">
-      <path d="M4 16V9M10 16V4M16 16v-5" fill="none" stroke="currentColor"
+    <symbol id="i-panel" viewBox="0 0 24 24">
+      <path d="M5 19v-8M12 19V5M19 19v-6" fill="none" stroke="currentColor"
             stroke-width="1.7" stroke-linecap="round"/>
-      <path d="M2 18h16" fill="none" stroke="currentColor" stroke-width="1"
-            stroke-linecap="round" opacity=".45"/>
+      <path d="M3 21h18" fill="none" stroke="currentColor" stroke-width="1.2"
+            stroke-linecap="round" opacity=".55"/>
     </symbol>
-    <symbol id="i-sliders" viewBox="0 0 20 20">
-      <path d="M3 6h14M3 10h14M3 14h14" fill="none" stroke="currentColor"
-            stroke-width="1.2" opacity=".7"/>
-      <circle cx="7" cy="6" r="1.9" fill="currentColor"/>
-      <circle cx="13.5" cy="10" r="1.9" fill="currentColor"/>
-      <circle cx="8.5" cy="14" r="1.9" fill="currentColor"/>
+    <symbol id="i-table" viewBox="0 0 24 24">
+      <rect x="3.5" y="4" width="17" height="16" rx="2" fill="none"
+            stroke="currentColor" stroke-width="1.5"/>
+      <path d="M3.5 9h17M9 9v11M15 9v11" fill="none" stroke="currentColor"
+            stroke-width="1.2" opacity=".65"/>
     </symbol>
-    <symbol id="i-link" viewBox="0 0 20 20">
-      <circle cx="6.4" cy="10" r="3.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
-      <circle cx="13.6" cy="10" r="3.2" fill="none" stroke="currentColor" stroke-width="1.5"/>
-      <path d="M9.2 10h1.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
-    </symbol>
-    <symbol id="i-servers" viewBox="0 0 20 20">
-      <rect x="3" y="4" width="14" height="4.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/>
-      <rect x="3" y="11.4" width="14" height="4.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/>
-      <circle cx="14.2" cy="6.3" r=".9" fill="currentColor"/>
-      <circle cx="14.2" cy="13.7" r=".9" fill="currentColor"/>
-    </symbol>
-    <symbol id="i-table" viewBox="0 0 20 20">
-      <rect x="3" y="4" width="14" height="12" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/>
-      <path d="M3 8h14M8 8v8M13 8v8" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".7"/>
-    </symbol>
-    <symbol id="i-sun" viewBox="0 0 20 20">
-      <circle cx="10" cy="10" r="3.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
-      <path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.4 4.4l1.4 1.4M14.2 14.2l1.4 1.4M15.6 4.4l-1.4 1.4M5.8 14.2l-1.4 1.4"
+    <symbol id="i-sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"
             fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
     </symbol>
-    <symbol id="i-moon" viewBox="0 0 20 20">
-      <path d="M13.6 3.4a6.6 6.6 0 1 0 3 12.3 7.2 7.2 0 0 1-3-12.3Z" fill="currentColor"/>
+    <symbol id="i-moon" viewBox="0 0 24 24">
+      <path d="M15.7 3.8a8.4 8.4 0 1 0 4.5 14.8 9.2 9.2 0 0 1-4.5-14.8Z"
+            fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
     </symbol>
-    <symbol id="i-check" viewBox="0 0 20 20">
-      <path d="M4 10.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round" stroke-linejoin="round"/>
+    <symbol id="i-thermometer" viewBox="0 0 24 24">
+      <path d="M9 14.8V5a3 3 0 0 1 6 0v9.8a5 5 0 1 1-6 0Z" fill="none"
+            stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M12 8v9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      <circle cx="12" cy="18" r="1.7" fill="currentColor"/>
     </symbol>
-    <symbol id="i-plus" viewBox="0 0 20 20">
-      <path d="M10 4v12M4 10h12" fill="none" stroke="currentColor" stroke-width="1.8"
-            stroke-linecap="round"/>
+    <symbol id="i-droplet" viewBox="0 0 24 24">
+      <path d="M12 3S5.5 10.1 5.5 15a6.5 6.5 0 0 0 13 0C18.5 10.1 12 3 12 3Z"
+            fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M9 16.2a3.2 3.2 0 0 0 3 1.8" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round"/>
     </symbol>
-    <symbol id="i-close" viewBox="0 0 20 20">
-      <path d="M5 5l10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="1.7"
-            stroke-linecap="round"/>
+    <symbol id="i-gas" viewBox="0 0 24 24">
+      <path d="M4 15.5c2.2 0 2.2-2 4.4-2s2.2 2 4.4 2 2.2-2 4.4-2 2.2 2 4.4 2M4 10.5c2.2 0 2.2-2 4.4-2s2.2 2 4.4 2 2.2-2 4.4-2 2.2 2 4.4 2M7 5.5h.1M12 4h.1M17 5.5h.1"
+            fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M4 20h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-download" viewBox="0 0 24 24">
+      <path d="M12 3v12M7.5 10.5 12 15l4.5-4.5M4 20h16" fill="none"
+            stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-demo" viewBox="0 0 24 24">
+      <path d="m9 6 9 6-9 6V6Z" fill="none" stroke="currentColor"
+            stroke-width="1.6" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24">
+      <path d="M20 7v5h-5M4 17v-5h5" fill="none" stroke="currentColor"
+            stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M6.1 8.1A7 7 0 0 1 18.8 10M5.2 14a7 7 0 0 0 12.7 1.9" fill="none"
+            stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor"
+            stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="M12 3 2.8 20h18.4L12 3Z" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M12 9v5M12 17.5v.1" fill="none" stroke="currentColor"
+            stroke-width="1.7" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="i-close" viewBox="0 0 24 24">
+      <path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor"
+            stroke-width="1.7" stroke-linecap="round"/>
     </symbol>
   </svg>
 
-  <div class="app">
-    <!-- ── Barra superior ─────────────────────────────────────────── -->
-    <header class="topbar">
-      <div class="page-title">
-        <h1 id="pageTitle">Panel de control</h1>
-        <p id="pageSubtitle">Telemetría ambiental y de gas en tiempo real</p>
-      </div>
-      <div class="topbar-actions">
-        <span class="pill" id="pillDemo" hidden><span class="dot"></span>DEMO</span>
-        <span class="pill" id="pillLink"><span class="dot"></span>Sin enlace</span>
-        <span class="pill" id="pillSamples"><span class="dot"></span>0 muestras</span>
-        <button class="btn" id="btnTopDisconnect" type="button" hidden>Desconectar</button>
-      </div>
-    </header>
+  <a class="skip-link" href="#main">Saltar al contenido</a>
 
-    <!-- ── Navegación lateral ─────────────────────────────────────── -->
-    <aside class="sidebar">
-      <div class="brand">
+  <header class="site-header">
+    <div class="header-inner">
+      <button class="brand" type="button" data-goto="panel" aria-label="Ir al panel ambiental">
         <span class="brand-mark" aria-hidden="true">
           <svg class="icon"><use href="#i-brand"/></svg>
         </span>
-        <div class="brand-text">
+        <span class="brand-text">
           <strong>SensorNode</strong>
           <span>RS · Unidad sensorial</span>
-        </div>
-      </div>
+        </span>
+      </button>
 
-      <p class="overline sidebar-overline">Navegación</p>
-      <nav class="nav" aria-label="Secciones">
-        <button class="nav-item is-active" type="button" data-tab="panel" aria-current="page" title="Panel">
+      <nav class="main-nav" aria-label="Secciones">
+        <button class="nav-item is-active" type="button" data-tab="panel" aria-current="page">
           <svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg>
-          <span class="nav-label">Panel</span>
+          Panel
         </button>
-        <button class="nav-item" type="button" data-tab="config" title="Configuración">
-          <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>
-          <span class="nav-label">Configuración</span>
-        </button>
-        <button class="nav-item" type="button" data-tab="link" title="Enlace">
-          <svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>
-          <span class="nav-label">Enlace</span>
-        </button>
-        <button class="nav-item" type="button" data-tab="servers" title="Servidores">
-          <svg class="icon" aria-hidden="true"><use href="#i-servers"/></svg>
-          <span class="nav-label">Servidores</span>
-        </button>
-        <button class="nav-item" type="button" data-tab="data" title="Datos">
+        <button class="nav-item" type="button" data-tab="data">
           <svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>
-          <span class="nav-label">Datos</span>
+          Datos
         </button>
       </nav>
 
-      <div class="sidebar-foot">
-        <p class="overline sidebar-overline">Apariencia</p>
+      <div class="header-actions">
         <div class="theme-toggle" role="group" aria-label="Tema de la interfaz">
           <button type="button" data-set-theme="light" aria-pressed="false" title="Tema claro">
             <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>
-            <span class="label">Claro</span>
+            <span>Claro</span>
           </button>
           <button type="button" data-set-theme="dark" aria-pressed="true" title="Tema oscuro">
             <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
-            <span class="label">Oscuro</span>
+            <span>Oscuro</span>
           </button>
         </div>
-        <button class="btn btn-save" id="btnSave" type="button" title="Guardar configuración">
-          <svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>
-          <span class="label">Guardar configuración</span>
-        </button>
-        <p class="version">v0.2.0 · MIT</p>
       </div>
-    </aside>
+    </div>
+  </header>
 
-    <!-- ── Contenido ──────────────────────────────────────────────── -->
-    <main class="main" id="main">
+  <main class="main" id="main">
+    <div class="connection-banner" id="connectionBanner" role="status" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+      <span id="connectionMessage">No se pudo actualizar la telemetría.</span>
+      <button class="link-button" id="btnRetry" type="button">Reintentar</button>
+    </div>
 
-      <!-- Panel -->
-      <section class="view is-active" id="view-panel" aria-labelledby="panelTitle">
-        <div class="session-row">
-          <div class="session-info">
-            <h2 id="panelTitle">Resumen de la sesión</h2>
-            <p id="sessionMeta">Inicio — · 0 lecturas almacenadas</p>
+    <section class="view is-active" id="view-panel" aria-labelledby="panelTitle">
+      <header class="page-heading">
+        <div class="heading-copy">
+          <p class="eyebrow">Monitoreo ambiental</p>
+          <h1 id="panelTitle">Panel ambiental</h1>
+          <p id="sessionMeta">Sin lecturas almacenadas</p>
+        </div>
+        <div class="page-actions">
+          <div class="status-group">
+            <span class="pill is-demo" id="pillDemo" hidden><span class="dot"></span>Demo</span>
+            <span class="pill is-faint" id="pillLink"><span class="dot"></span>Sin conexión</span>
           </div>
-          <div class="row-actions">
-            <button class="btn" id="btnDemo" type="button" aria-pressed="false">Ver demo</button>
-            <button class="btn" id="btnExport" type="button">Exportar CSV</button>
+          <div class="action-group">
+            <button class="icon-button labeled" id="btnRefresh" type="button" title="Actualizar lecturas">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
+              <span>Actualizar</span>
+            </button>
+            <button class="button" id="btnDemo" type="button" aria-pressed="false">
+              <svg class="icon" aria-hidden="true"><use href="#i-demo"/></svg>
+              Ver demo
+            </button>
+            <button class="button button-primary" id="btnExport" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+              Exportar CSV
+            </button>
           </div>
         </div>
+      </header>
 
-        <div class="kpis">
-          <article class="card kpi">
-            <div class="kpi-head"><span>Temperatura</span><i class="dot" style="--dot:var(--temp)"></i></div>
-            <div class="kpi-value"><b id="kpiTemp">—</b><span>°C</span></div>
-            <p class="kpi-foot" id="kpiTempFoot">Sin datos válidos del DHT22</p>
-            <div class="spark" id="sparkTemp" aria-hidden="true"></div>
-          </article>
-          <article class="card kpi">
-            <div class="kpi-head"><span>Humedad</span><i class="dot" style="--dot:var(--hum)"></i></div>
-            <div class="kpi-value"><b id="kpiHum">—</b><span>%</span></div>
-            <p class="kpi-foot" id="kpiHumFoot">Sin datos válidos del DHT22</p>
-            <div class="spark" id="sparkHum" aria-hidden="true"></div>
-          </article>
-          <article class="card kpi">
-            <div class="kpi-head"><span>Gas MQ · A0</span><i class="dot" style="--dot:var(--gas)"></i></div>
-            <div class="kpi-value"><b id="kpiGas">—</b><span>ADC</span></div>
-            <p class="kpi-foot" id="kpiGasFoot">Sin datos del sensor MQ</p>
-            <div class="spark" id="sparkGas" aria-hidden="true"></div>
-          </article>
-          <article class="card kpi">
-            <div class="kpi-head"><span>Muestras</span><i class="dot" style="--dot:var(--accent)"></i></div>
-            <div class="kpi-value"><b id="kpiSamples">0</b><span>lecturas</span></div>
-            <p class="kpi-foot" id="kpiSamplesFoot">Intervalo configurado 5.0 s</p>
-            <div class="spark" id="sparkSamples" aria-hidden="true"></div>
-          </article>
-        </div>
-
-        <div class="grid-main">
-          <article class="card trend-card">
-            <header class="card-head">
-              <div>
-                <h3>Tendencia</h3>
-                <p id="trendMeta">Temperatura · 0 muestras válidas</p>
-              </div>
-              <div class="chips" role="group" aria-label="Métrica del gráfico">
-                <button class="chip is-active" type="button" data-metric="temp" aria-pressed="true">
-                  <i style="--dot:var(--temp)"></i>Temp.
-                </button>
-                <button class="chip" type="button" data-metric="hum" aria-pressed="false">
-                  <i style="--dot:var(--hum)"></i>Humedad
-                </button>
-                <button class="chip" type="button" data-metric="gas" aria-pressed="false">
-                  <i style="--dot:var(--gas)"></i>Gas
-                </button>
-              </div>
-            </header>
-            <div class="chart" id="trendChart"></div>
-            <div class="card-sep"></div>
-            <div class="trend-stats">
-              <div><p class="overline">Mínimo</p><b id="statMin">—</b></div>
-              <div><p class="overline">Media</p><b id="statAvg">—</b></div>
-              <div><p class="overline">Máximo</p><b id="statMax">—</b></div>
-              <span class="hint">Eje Y con escala automática</span>
-            </div>
-          </article>
-
-          <article class="card now-card">
-            <header class="card-head">
-              <h3>Ahora</h3>
-              <span class="pill" id="nowLink"><span class="dot"></span>Sin enlace</span>
-            </header>
-            <div class="rings" id="rings"></div>
-            <div class="card-sep"></div>
-            <dl class="info-rows">
-              <div><dt>MQ DO</dt><dd id="nowDo">—</dd></div>
-              <div><dt>Intervalo</dt><dd id="nowInterval">5.0 s</dd></div>
-              <div><dt>Última lectura</dt><dd id="nowLast">—</dd></div>
-              <div><dt>Enlace</dt><dd id="nowLinkText">Desconectado</dd></div>
-            </dl>
-          </article>
-        </div>
-
-        <article class="card recent-card">
-          <header class="card-head">
-            <h3>Últimas muestras</h3>
-            <button class="btn" type="button" data-goto="data">Ver todo</button>
+      <section class="measurements" aria-label="Lecturas actuales">
+        <article class="card metric-card metric-temp">
+          <header class="metric-head">
+            <span class="metric-icon" aria-hidden="true"><svg class="icon"><use href="#i-thermometer"/></svg></span>
+            <div><h2>Temperatura</h2><p>DHT22</p></div>
+            <span class="metric-index">01</span>
           </header>
-          <div id="recentTable"></div>
+          <div class="metric-value"><b id="kpiTemp">—</b><span>°C</span></div>
+          <div class="metric-range">
+            <span>Mín. <b id="kpiTempMin">—</b></span>
+            <span>Máx. <b id="kpiTempMax">—</b></span>
+          </div>
+          <div class="spark" id="sparkTemp" aria-hidden="true"></div>
+        </article>
+
+        <article class="card metric-card metric-hum">
+          <header class="metric-head">
+            <span class="metric-icon" aria-hidden="true"><svg class="icon"><use href="#i-droplet"/></svg></span>
+            <div><h2>Humedad</h2><p>DHT22</p></div>
+            <span class="metric-index">02</span>
+          </header>
+          <div class="metric-value"><b id="kpiHum">—</b><span>%</span></div>
+          <div class="metric-range">
+            <span>Mín. <b id="kpiHumMin">—</b></span>
+            <span>Máx. <b id="kpiHumMax">—</b></span>
+          </div>
+          <div class="spark" id="sparkHum" aria-hidden="true"></div>
+        </article>
+
+        <article class="card metric-card metric-gas">
+          <header class="metric-head">
+            <span class="metric-icon" aria-hidden="true"><svg class="icon"><use href="#i-gas"/></svg></span>
+            <div><h2>Gas MQ</h2><p>Señal analógica A0</p></div>
+            <span class="metric-index">03</span>
+          </header>
+          <div class="metric-value"><b id="kpiGas">—</b><span>ADC</span></div>
+          <div class="metric-range">
+            <span>Mín. <b id="kpiGasMin">—</b></span>
+            <span>Máx. <b id="kpiGasMax">—</b></span>
+          </div>
+          <div class="spark" id="sparkGas" aria-hidden="true"></div>
         </article>
       </section>
 
-      <!-- Configuración -->
-      <section class="view" id="view-config" aria-labelledby="configTitle">
-        <div class="two-col">
-          <article class="card">
-            <h2 class="card-title" id="configTitle">Pines GPIO</h2>
-            <p class="card-sub">Deben coincidir con el cableado del firmware.</p>
-            <div class="field">
-              <label for="pinDht">DHT22 · DATA</label>
-              <input id="pinDht" type="number" min="0" max="39" step="1" inputmode="numeric">
+      <div class="dashboard-grid">
+        <article class="card trend-card">
+          <header class="card-head">
+            <div>
+              <p class="eyebrow">Historial de la sesión</p>
+              <h2>Evolución</h2>
+              <p id="trendMeta">Temperatura · 0 muestras válidas</p>
             </div>
-            <div class="field">
-              <label for="pinA0">MQ · A0 (analógico)</label>
-              <input id="pinA0" type="number" min="0" max="39" step="1" inputmode="numeric">
+            <div class="chips" role="group" aria-label="Métrica del gráfico">
+              <button class="chip is-active" type="button" data-metric="temp" aria-pressed="true">Temperatura</button>
+              <button class="chip" type="button" data-metric="hum" aria-pressed="false">Humedad</button>
+              <button class="chip" type="button" data-metric="gas" aria-pressed="false">Gas</button>
             </div>
-            <div class="field">
-              <label for="pinDo">MQ · DO (digital)</label>
-              <input id="pinDo" type="number" min="0" max="39" step="1" inputmode="numeric">
-            </div>
-            <div class="inset">ADC1 en GPIO32–39 es obligatorio para MQ en modo analógico.</div>
-          </article>
+          </header>
+          <div class="chart" id="trendChart"></div>
+          <div class="trend-stats" aria-label="Estadísticas de la métrica seleccionada">
+            <div><span>Mínimo</span><b id="statMin">—</b></div>
+            <div><span>Media</span><b id="statAvg">—</b></div>
+            <div><span>Máximo</span><b id="statMax">—</b></div>
+          </div>
+          <details class="chart-data" id="trendData">
+            <summary>Ver datos del gráfico</summary>
+            <div id="trendDataTable"></div>
+          </details>
+        </article>
 
-          <article class="card">
-            <h2 class="card-title">Muestreo</h2>
-            <p class="card-sub">Intervalo entre lecturas del ESP32.</p>
-            <div class="field">
-              <label for="intervalMs">Intervalo</label>
-              <div class="input-suffix">
-                <input id="intervalMs" type="number" min="2000" max="600000" step="50" inputmode="numeric">
-                <span>ms</span>
-              </div>
+        <aside class="card status-card" aria-labelledby="statusTitle">
+          <header class="card-head">
+            <div>
+              <p class="eyebrow">Telemetría</p>
+              <h2 id="statusTitle">Estado de lectura</h2>
             </div>
-            <div class="field">
-              <span>Equivale a</span>
-              <output id="intervalHuman">5.0 s · 12/min</output>
-            </div>
-            <div class="row gap8 mt10">
-              <button class="btn btn-primary" id="btnSendConfig" type="button">Enviar al ESP32</button>
-              <button class="btn" id="btnViewJson" type="button">Ver JSON</button>
-            </div>
-            <div class="inset mt10">
-              El enlace serie solo existe en la app de escritorio. La web configura el servidor de telemetría.
-            </div>
-          </article>
+          </header>
+          <div class="status-summary">
+            <span class="status-symbol" id="statusSymbol" aria-hidden="true">
+              <svg class="icon"><use href="#i-check"/></svg>
+            </span>
+            <div><strong id="nowStatus">Sin conexión</strong><span id="nowLast">Última lectura —</span></div>
+          </div>
+          <dl class="info-rows">
+            <div><dt>Fuente</dt><dd id="nowSource">Sin configurar</dd></div>
+            <div><dt>Muestras</dt><dd id="nowSamples">0</dd></div>
+            <div><dt>Intervalo</dt><dd id="nowInterval">cada 5,0 s</dd></div>
+            <div><dt>MQ · DO</dt><dd id="nowDo" class="is-muted">—</dd></div>
+          </dl>
+          <p class="status-note" id="statusNote">Activa la demo para explorar el panel sin un dispositivo.</p>
+        </aside>
+      </div>
+
+      <article class="card recent-card">
+        <header class="card-head">
+          <div>
+            <p class="eyebrow">Actividad reciente</p>
+            <h2>Últimas muestras</h2>
+          </div>
+          <button class="link-button" type="button" data-goto="data">Ver historial completo</button>
+        </header>
+        <div id="recentTable"></div>
+      </article>
+    </section>
+
+    <section class="view" id="view-data" aria-labelledby="dataTitle">
+      <header class="page-heading">
+        <div class="heading-copy">
+          <p class="eyebrow">Registro de telemetría</p>
+          <h1 id="dataTitle">Historial de lecturas</h1>
+          <p id="dataMeta">0 lecturas almacenadas</p>
         </div>
-
-        <article class="card mt12">
-          <h2 class="card-title">Notas de cableado</h2>
-          <ul class="notes">
-            <li>DHT22 necesita pull-up de 4.7 kΩ a 3V3.</li>
-            <li>Si el módulo MQ se alimenta a 5 V, A0 debe pasar por un divisor antes de GPIO34.</li>
-            <li>Los sensores MQ requieren 24–48 h de burn-in antes de calibrar.</li>
-          </ul>
-        </article>
-      </section>
-
-      <!-- Enlace -->
-      <section class="view" id="view-link" aria-labelledby="linkTitle">
-        <article class="card">
-          <h2 class="card-title" id="linkTitle">Modo de enlace</h2>
-          <p class="card-sub">La web consume la API del servidor; el puerto serie se gestiona en la app de escritorio.</p>
-          <div class="mode-grid" role="group" aria-label="Modo de enlace">
-            <button class="mode-card is-selected" type="button" data-link="cable" aria-pressed="true">
-              <span class="radio-dot" aria-hidden="true"></span>
-              <strong>Cable (USB)</strong>
-              <small>Enlace serie directo</small>
-              <em>App escritorio</em>
-            </button>
-            <button class="mode-card" type="button" data-link="ble" aria-pressed="false">
-              <span class="radio-dot" aria-hidden="true"></span>
-              <strong>Bluetooth LE</strong>
-              <small>GATT sobre ESP32</small>
-              <em>v0.2</em>
-            </button>
-            <button class="mode-card" type="button" data-link="wifi" aria-pressed="false">
-              <span class="radio-dot" aria-hidden="true"></span>
-              <strong>Wi-Fi</strong>
-              <small>HTTP / MQTT</small>
-              <em>v0.2</em>
-            </button>
-          </div>
-        </article>
-
-        <article class="card mt12">
-          <h2 class="card-title">Servidor de telemetría</h2>
-          <p class="card-sub">API HTTP de la Raspberry Pi 4.</p>
-          <div class="field field-wide">
-            <label for="apiUrl">URL base</label>
-            <input id="apiUrl" type="url" placeholder="http://192.168.1.50:8080" spellcheck="false">
-          </div>
-          <div class="row gap8 mt10">
-            <button class="btn btn-primary" id="btnApiConnect" type="button">Conectar</button>
-            <button class="btn" id="btnApiTest" type="button">Probar</button>
-            <span class="pill" id="apiPill"><span class="dot"></span> Sin enlace</span>
-          </div>
-          <div class="inset mt10">
-            Contrato: <code>GET /health</code> y <code>GET /api/readings</code>. El servidor debe permitir CORS
-            desde este origen. Si no hay datos, la web no inventa muestras.
-          </div>
-        </article>
-
-        <article class="card mt12" id="linkDetail"></article>
-      </section>
-
-      <!-- Servidores -->
-      <section class="view" id="view-servers" aria-labelledby="serversTitle">
-        <div class="session-row">
-          <div class="session-info">
-            <h2 id="serversTitle">Servidores de destino</h2>
-            <p>La Raspberry Pi 4 recibe la telemetría y sirve la API.</p>
-          </div>
-          <button class="btn btn-primary" id="btnAddServer" type="button">
-            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
-            Añadir servidor
+        <div class="action-group">
+          <button class="button button-danger" id="btnClear" type="button">Limpiar sesión</button>
+          <button class="button button-primary" id="btnExport2" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+            Exportar CSV
           </button>
         </div>
-        <article class="card" id="serversCard"></article>
-      </section>
+      </header>
+      <article class="card data-card" id="dataCard"></article>
+    </section>
+  </main>
 
-      <!-- Datos -->
-      <section class="view" id="view-data" aria-labelledby="dataTitle">
-        <div class="session-row">
-          <div class="session-info">
-            <h2 id="dataTitle">Muestras recibidas</h2>
-            <p id="dataMeta">0 lecturas · exportación CSV con época UTC</p>
-          </div>
-          <div class="row-actions">
-            <button class="btn btn-danger" id="btnClear" type="button">Limpiar</button>
-            <button class="btn" id="btnExport2" type="button">Exportar CSV</button>
-          </div>
-        </div>
-        <article class="card" id="dataCard"></article>
-      </section>
-    </main>
-
-    <!-- ── Registro ───────────────────────────────────────────────── -->
-    <footer class="logbar">
-      <div class="logbar-head">
-        <span class="overline">Registro</span>
-        <div class="logbar-actions">
-          <span class="notice" id="notice" role="status"></span>
-          <span class="log-count" id="logCount">0 líneas</span>
-          <button class="linkbtn" id="btnLogToggle" type="button" aria-expanded="true">Ocultar</button>
-        </div>
-      </div>
-      <div class="log-lines" id="logLines">
-        <p class="muted">Sin actividad todavía.</p>
-      </div>
-    </footer>
-  </div>
+  <footer class="site-footer">
+    <span>SensorNode RS · v0.2.0</span>
+    <span>Fechas y horas en UTC</span>
+  </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <!-- Diálogo JSON -->
-  <dialog class="modal" id="jsonDialog" aria-labelledby="jsonTitle">
-    <header class="modal-head">
-      <h2 id="jsonTitle">Configuración para el ESP32</h2>
-      <button class="iconbtn" type="button" data-close="jsonDialog" aria-label="Cerrar">
-        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-      </button>
-    </header>
-    <pre class="code" id="jsonBody"></pre>
-    <p class="modal-note">Se envía por el enlace serie de la app de escritorio.</p>
-  </dialog>
-
-  <!-- Diálogo de confirmación -->
-  <dialog class="modal modal-sm" id="confirmDialog" aria-labelledby="confirmTitle">
+  <dialog class="modal" id="confirmDialog" aria-labelledby="confirmTitle">
     <header class="modal-head">
       <h2 id="confirmTitle">Confirmar</h2>
-      <button class="iconbtn" type="button" data-close="confirmDialog" aria-label="Cerrar">
+      <button class="icon-button" type="button" data-close="confirmDialog" aria-label="Cerrar">
         <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
       </button>
     </header>
     <p id="confirmBody"></p>
     <div class="modal-actions">
-      <button class="btn" id="confirmCancel" type="button">Cancelar</button>
-      <button class="btn btn-danger" id="confirmOk" type="button">Confirmar</button>
+      <button class="button" id="confirmCancel" type="button">Cancelar</button>
+      <button class="button button-danger-solid" id="confirmOk" type="button">Confirmar</button>
     </div>
   </dialog>
 
-  <script>
-    /* Ajusta el estado visible (tema y pestaña) antes del primer pintado. */
-    (function () {
-      var theme = document.documentElement.dataset.theme;
-      document.querySelectorAll('[data-set-theme]').forEach(function (b) {
-        b.setAttribute('aria-pressed', String(b.dataset.setTheme === theme));
-      });
-      var tab = new URLSearchParams(location.search).get('tab');
-      if (!tab) return;
-      document.querySelectorAll('.nav-item').forEach(function (b) {
-        var on = b.dataset.tab === tab;
-        b.classList.toggle('is-active', on);
-        if (on) b.setAttribute('aria-current', 'page');
-        else b.removeAttribute('aria-current');
-      });
-      document.querySelectorAll('.view').forEach(function (v) {
-        v.classList.toggle('is-active', v.id === 'view-' + tab);
-      });
-    })();
-  </script>
   <script src="app.js?v=0.2.0"></script>
 </body>
 </html>
