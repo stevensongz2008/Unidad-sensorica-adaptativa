@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>SensorNode RS · Panel ambiental</title>
-  <meta name="description" content="Monitor web de la unidad sensorial ESP32: temperatura, humedad y gas MQ.">
+  <title>SensorNode RS · Monitor ambiental</title>
+  <meta name="description" content="Panel de monitoreo ambiental de SensorNode RS: temperatura, humedad y gas MQ.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <script>
     /* Resuelve el tema antes del primer pintado: ?theme=light|dark o localStorage. */
@@ -23,7 +23,10 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=0.2.0">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,400;8..144,500;8..144,600;8..144,700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=0.3.0">
 </head>
 <body>
   <svg class="sprite" aria-hidden="true" focusable="false">
@@ -320,6 +323,6 @@
     </div>
   </dialog>
 
-  <script src="app.js?v=0.2.0"></script>
+  <script src="app.js?v=0.3.0"></script>
 </body>
 </html>

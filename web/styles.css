@@ -879,3 +879,369 @@
   .metric-card::before, .dot { background: CanvasText; }
 }
 }
+
+
+/* --------------------------------------------------------------------------
+   SensorNode RS — renovación visual Material You / Material 3
+   Se conservan los componentes, clases e identificadores utilizados por JS.
+   -------------------------------------------------------------------------- */
+@layer tokens {
+  :root,
+  [data-theme="dark"] {
+    --bg: #111411;
+    --bg-alt: #191e1a;
+    --card: #1d241f;
+    --card-alt: #252d27;
+    --border: #343e36;
+    --border-strong: #4a574c;
+    --hover: #303a32;
+    --text: #e3e9df;
+    --text-muted: #b6c2b5;
+    --text-faint: #929f91;
+    --accent: #b6d0ad;
+    --accent-soft: #344b37;
+    --accent-text: #1c3521;
+    --temp: #f2bd91;
+    --hum: #a9c9e8;
+    --gas: #c9b8e8;
+    --ok: #b6d0ad;
+    --warn: #e8c58c;
+    --danger: #f0b6ad;
+    --grid: #303a32;
+    --header: rgb(17 20 17 / 88%);
+    --shadow: 0 1px 2px rgb(0 0 0 / 16%), 0 8px 24px rgb(0 0 0 / 10%);
+    --shadow-pop: 0 24px 70px rgb(0 0 0 / 42%);
+    --backdrop: rgb(0 0 0 / 58%);
+    --radius-sm: 1rem;
+    --radius-md: 1.375rem;
+    --radius-lg: 1.75rem;
+  }
+
+  [data-theme="light"] {
+    --bg: #f5f7f1;
+    --bg-alt: #edf1e9;
+    --card: #ffffff;
+    --card-alt: #eef3e9;
+    --border: #dce4d8;
+    --border-strong: #c5d1c0;
+    --hover: #e6ede1;
+    --text: #191f19;
+    --text-muted: #596657;
+    --text-faint: #687665;
+    --accent: #496b4d;
+    --accent-soft: #dce9d8;
+    --accent-text: #ffffff;
+    --temp: #995b2f;
+    --hum: #426989;
+    --gas: #68568b;
+    --ok: #426b48;
+    --warn: #8a641f;
+    --danger: #a7473d;
+    --grid: #e5ebe1;
+    --header: rgb(245 247 241 / 88%);
+    --shadow: 0 1px 2px rgb(31 44 31 / 4%), 0 8px 24px rgb(31 44 31 / 5%);
+    --shadow-pop: 0 24px 70px rgb(31 44 31 / 18%);
+    --backdrop: rgb(25 31 25 / 28%);
+  }
+
+  :root {
+    --font-sans: "Roboto Flex", "Roboto", "Segoe UI", system-ui, sans-serif;
+    --radius-pill: 999px;
+    --control-height: 2.875rem;
+    --chart-height: 21rem;
+  }
+}
+
+@layer base {
+  body {
+    background:
+      radial-gradient(ellipse at 8% 0%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 34rem),
+      var(--bg);
+    letter-spacing: 0.005em;
+  }
+
+  .eyebrow {
+    letter-spacing: 0.085em;
+    font-weight: 700;
+  }
+}
+
+@layer layout {
+  .site-header {
+    border-block-end-color: color-mix(in srgb, var(--border) 78%, transparent);
+    box-shadow: 0 2px 16px rgb(0 0 0 / 3%);
+  }
+
+  .header-inner {
+    min-block-size: 5.25rem;
+    max-inline-size: 108rem;
+  }
+
+  .main {
+    max-inline-size: 108rem;
+    padding-block: clamp(2rem, 4vw, 3.5rem) 4rem;
+  }
+
+  .measurements,
+  .dashboard-grid {
+    gap: 1.125rem;
+  }
+
+  .recent-card {
+    margin-block-start: 1.125rem;
+  }
+}
+
+@layer components {
+  .brand-mark {
+    inline-size: 2.875rem;
+    block-size: 2.875rem;
+    border-radius: 1.125rem;
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: none;
+  }
+
+  .brand-text strong {
+    font-size: 1.05rem;
+    letter-spacing: -0.025em;
+  }
+
+  .main-nav {
+    gap: 0.25rem;
+    padding: 0.3rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--card-alt);
+  }
+
+  .nav-item {
+    min-block-size: 2.65rem;
+    padding-inline: 1.25rem;
+    border-radius: var(--radius-pill);
+    font-weight: 600;
+  }
+
+  .nav-item.is-active {
+    background: var(--accent-soft);
+    color: var(--text);
+    box-shadow: none;
+  }
+
+  .nav-item.is-active .icon {
+    color: var(--accent);
+  }
+
+  .theme-toggle {
+    gap: 0.2rem;
+    padding: 0.25rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--card-alt);
+  }
+
+  .theme-toggle button {
+    min-block-size: 2.4rem;
+    padding-inline: 0.85rem;
+    border-radius: var(--radius-pill);
+  }
+
+  .theme-toggle button[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+
+  .card {
+    padding: clamp(1.25rem, 2vw, 1.75rem);
+    border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+    border-radius: 1.75rem;
+    box-shadow: var(--shadow);
+  }
+
+  .metric-card {
+    min-block-size: 16rem;
+    border-radius: 1.75rem;
+    background: var(--card);
+  }
+
+  .metric-card::before {
+    display: none;
+  }
+
+  .metric-card::after {
+    inset-block-start: -3.5rem;
+    inset-inline-end: -2.5rem;
+    inline-size: 13rem;
+    block-size: 13rem;
+    background: color-mix(in srgb, var(--metric) 12%, transparent);
+    filter: blur(1px);
+  }
+
+  .metric-icon {
+    inline-size: 2.75rem;
+    block-size: 2.75rem;
+    border-radius: 1rem;
+    background: color-mix(in srgb, var(--metric) 16%, var(--card-alt));
+  }
+
+  .metric-head h2 {
+    font-size: 0.95rem;
+    font-weight: 650;
+  }
+
+  .metric-value {
+    margin-block: 1.75rem 0.75rem;
+  }
+
+  .metric-value b {
+    font-weight: 600;
+    letter-spacing: -0.065em;
+  }
+
+  .metric-range {
+    gap: 1.25rem;
+    font-size: 0.75rem;
+  }
+
+  .card-head h2 {
+    font-size: 1.2rem;
+    letter-spacing: -0.025em;
+  }
+
+  .chips {
+    gap: 0.2rem;
+    padding: 0.25rem;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: var(--card-alt);
+  }
+
+  .chip {
+    min-block-size: 2.35rem;
+    padding-inline: 1rem;
+    border-radius: var(--radius-pill);
+    font-weight: 600;
+  }
+
+  .chip.is-active {
+    background: var(--accent-soft);
+    color: var(--text);
+    box-shadow: none;
+  }
+
+  .chart-placeholder {
+    border: 1px dashed var(--border-strong);
+    border-radius: 1.25rem;
+    background: var(--card-alt);
+  }
+
+  .status-summary {
+    border-radius: 1.25rem;
+    background: var(--card-alt);
+  }
+
+  .status-symbol {
+    inline-size: 2.875rem;
+    block-size: 2.875rem;
+    border-radius: 1rem;
+  }
+
+  .button,
+  .icon-button {
+    min-block-size: 2.875rem;
+    padding-inline: 1.2rem;
+    border-radius: var(--radius-pill);
+    border-color: var(--border);
+    font-weight: 650;
+  }
+
+  .icon-button:not(.labeled) {
+    border-radius: 50%;
+  }
+
+  .button-primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .button-primary:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 88%, var(--text));
+  }
+
+  .pill {
+    min-block-size: 2rem;
+    padding-inline: 0.9rem;
+    border: 0;
+    background: var(--card-alt);
+    font-weight: 600;
+  }
+
+  .connection-banner {
+    border-radius: 1.25rem;
+  }
+
+  .table-wrap {
+    border-radius: 1rem;
+  }
+
+  th {
+    background: var(--card-alt);
+    letter-spacing: 0.06em;
+  }
+
+  tbody tr:hover {
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+  }
+
+  .toast,
+  .modal {
+    border-radius: 1.5rem;
+  }
+
+  .skip-link {
+    border-radius: var(--radius-pill);
+  }
+}
+
+@layer components {
+  @media (width <= 48rem) {
+    .header-inner {
+      grid-template-columns: 1fr auto;
+      min-block-size: auto;
+    }
+
+    .main-nav {
+      inline-size: fit-content;
+      min-inline-size: min(100%, 15rem);
+      justify-self: center;
+    }
+
+    .nav-item {
+      flex: 1;
+    }
+  }
+
+  @media (width <= 36rem) {
+    .card,
+    .metric-card {
+      border-radius: 1.4rem;
+    }
+
+    .theme-toggle button {
+      inline-size: 2.65rem;
+      padding-inline: 0;
+    }
+
+    .theme-toggle button .icon {
+      inline-size: 1.2rem;
+      block-size: 1.2rem;
+    }
+
+    .main-nav {
+      inline-size: 100%;
+    }
+  }
+}
+
