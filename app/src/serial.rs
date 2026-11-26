@@ -6,6 +6,19 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Acepta `true/false` (firmware) o `0/1` (la API los guarda como entero).
+fn de_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Bool(b)) => Some(b),
+        Some(serde_json::Value::Number(n)) => Some(n.as_i64().unwrap_or(0) != 0),
+        _ => None,
+    })
+}
+
 /// Lectura recibida del ESP32.
 /// Protocolo: una línea JSON por muestra, ej. {"t":25.3,"h":60.1,"mq_a0":1234,"mq_do":1}
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -24,6 +37,9 @@ pub struct Reading {
     pub mq_a0: Option<f32>,
     #[serde(default, alias = "mqDo", alias = "do")]
     pub mq_do: Option<u8>,
+    /// Reporte explícito del firmware; la API lo entrega como 0/1.
+    #[serde(default, alias = "dhtOk", deserialize_with = "de_opt_bool")]
+    pub dht_ok: Option<bool>,
 }
 
 pub enum Event {
@@ -237,11 +253,23 @@ mod tests {
         assert_eq!(r.t, Some(24.7));
         assert_eq!(r.h, Some(58.2));
         assert_eq!(r.mq_do, Some(1));
+        assert_eq!(r.dht_ok, Some(true));
 
         let faulty = r#"{"t":null,"h":null,"mq_a0":1380,"mq_do":1,"mq_mv":1112,"mq_rs":null,"dht_ok":false,"seq":43,"up":215}"#;
         let r: Reading = serde_json::from_str(faulty).unwrap();
         assert_eq!(r.t, None);
         assert_eq!(r.h, None);
         assert_eq!(r.mq_a0, Some(1380.0));
+        assert_eq!(r.dht_ok, Some(false));
+    }
+
+    #[test]
+    fn dht_ok_acepta_entero_de_la_api() {
+        let r: Reading = serde_json::from_str(r#"{"t":24.0,"h":60.0,"dht_ok":1}"#).unwrap();
+        assert_eq!(r.dht_ok, Some(true));
+        let r: Reading = serde_json::from_str(r#"{"mq_a0":500,"dht_ok":0}"#).unwrap();
+        assert_eq!(r.dht_ok, Some(false));
+        let r: Reading = serde_json::from_str(r#"{"mq_a0":500}"#).unwrap();
+        assert_eq!(r.dht_ok, None);
     }
 }

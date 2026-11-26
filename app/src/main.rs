@@ -3,6 +3,7 @@ mod ble;
 mod charts;
 mod config;
 mod link;
+mod sensors;
 mod serial;
 mod theme;
 
@@ -14,8 +15,9 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
 };
 use link::Link;
+use sensors::{Channel, Family as SensorFamily, SensorKind, Support};
 use serial::{Event, SerialLink};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use theme::{Icon, Palette};
@@ -90,6 +92,45 @@ impl Metric {
     }
 }
 
+/// Estado de un sensor del inventario frente al firmware actual.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum SensorStatus {
+    Active,
+    Disabled,
+    Fault,
+    Standby,
+    NeedsFirmware,
+}
+
+impl SensorStatus {
+    fn label(self) -> &'static str {
+        match self {
+            SensorStatus::Active => "Activo",
+            SensorStatus::Disabled => "Desactivado",
+            SensorStatus::Fault => "Falla",
+            SensorStatus::Standby => "En espera",
+            SensorStatus::NeedsFirmware => "Requiere firmware",
+        }
+    }
+
+    fn color(self, p: &Palette) -> Color32 {
+        match self {
+            SensorStatus::Active => p.ok,
+            SensorStatus::Disabled => p.text_faint,
+            SensorStatus::Fault => p.danger,
+            SensorStatus::Standby => p.text_muted,
+            SensorStatus::NeedsFirmware => p.warn,
+        }
+    }
+}
+
+/// Acción que puede disparar una tarjeta del inventario.
+#[derive(Clone, Copy)]
+enum SensorAction {
+    Remove,
+    Toggle,
+}
+
 #[derive(Clone)]
 struct Sample {
     ts: u64,
@@ -97,6 +138,7 @@ struct Sample {
     h: Option<f32>,
     mq_a0: Option<u16>,
     mq_do: Option<u8>,
+    dht_ok: Option<bool>,
 }
 
 struct App {
@@ -121,13 +163,24 @@ struct App {
     /// Métrica y tiempo para el revelado del gráfico.
     chart_metric: Metric,
     chart_started: f64,
+    /// Catálogo de sensores: visibilidad, búsqueda y filtro de familia.
+    sensor_modal: bool,
+    sensor_query: String,
+    sensor_family: Option<SensorFamily>,
+    /// Fuerza el catálogo al inicio la primera vez que se abre.
+    sensor_scroll_top: bool,
+    /// Texturas PNG de los sensores, cargadas una vez al arrancar.
+    sensor_textures: HashMap<SensorKind, egui::TextureHandle>,
+    /// Intentos de maximizar al abrir (Wayland ignora el primer frame).
+    maximize_attempts: u8,
 }
 
 impl App {
-    fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let (cfg, notice) = Config::load();
         let (probe_tx, probes) = std::sync::mpsc::channel();
         let ports = serial::available_ports();
+        let sensor_textures = sensors::load_textures(&cc.egui_ctx);
         Self {
             cfg,
             tab: Tab::Dashboard,
@@ -148,6 +201,12 @@ impl App {
             page_started: -1.0,
             chart_metric: Metric::Temp,
             chart_started: -1.0,
+            sensor_modal: false,
+            sensor_query: String::new(),
+            sensor_family: None,
+            sensor_scroll_top: false,
+            sensor_textures,
+            maximize_attempts: 0,
         }
     }
 
@@ -228,6 +287,7 @@ impl App {
                             .mq_a0
                             .map(|v| v.round().clamp(0.0, u16::MAX as f32) as u16),
                         mq_do: r.mq_do,
+                        dht_ok: r.dht_ok,
                     });
                     while self.readings.len() > MAX_READINGS {
                         self.readings.pop_front();
@@ -346,6 +406,10 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.maximize_attempts < 30 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            self.maximize_attempts += 1;
+        }
         if self.applied_theme != Some(self.cfg.theme) {
             theme::apply(ctx, self.cfg.theme);
             self.applied_theme = Some(self.cfg.theme);
@@ -407,6 +471,8 @@ impl eframe::App for App {
                     });
                 });
             });
+
+        self.sensor_modal(ctx, p);
     }
 }
 
@@ -683,6 +749,9 @@ impl App {
                     });
                 });
                 ui.add_space(10.0);
+
+                self.sensors_overview(ui, &p, &temps, &hums, &gas);
+                ui.add_space(12.0);
 
                 self.kpi_row(ui, &p, &temps, &hums, &gas);
                 ui.add_space(12.0);
@@ -1261,6 +1330,8 @@ impl App {
             .id_salt("config-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                self.sensors_config_card(ui, &p);
+                ui.add_space(12.0);
                 ui.columns(2, |cols| {
                     let p1 = p;
                     theme::card(&p1).show(&mut cols[0], |ui| {
@@ -1387,6 +1458,596 @@ impl App {
                 ui.add_space(6.0);
             });
     }
+}
+
+// ---------------------------------------------------------------------------
+// Sensores: inventario, catálogo e ilustraciones
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// Estado de un sensor frente al firmware actual.
+    fn sensor_status(&self, kind: SensorKind) -> SensorStatus {
+        if self.cfg.is_disabled(kind) {
+            return SensorStatus::Disabled;
+        }
+        if kind.support() == Support::NeedsFirmware {
+            return SensorStatus::NeedsFirmware;
+        }
+        match kind.channel() {
+            Some(channel) if self.cfg.active_channel(channel) == Some(kind) => {
+                if self.channel_fault(kind) {
+                    SensorStatus::Fault
+                } else {
+                    SensorStatus::Active
+                }
+            }
+            Some(_) => SensorStatus::Standby,
+            None => SensorStatus::NeedsFirmware,
+        }
+    }
+
+    /// ¿La última muestra del canal llegó sin dato válido?
+    fn channel_fault(&self, kind: SensorKind) -> bool {
+        let Some(last) = self.readings.back() else {
+            return false;
+        };
+        match kind.channel() {
+            Some(Channel::Climate) => match last.dht_ok {
+                Some(ok) => !ok,
+                None => last.t.is_none() || last.h.is_none(),
+            },
+            Some(Channel::Gas) => last.mq_a0.is_none(),
+            None => false,
+        }
+    }
+
+    fn sensors_config_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        theme::card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Sensores")
+                            .size(17.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Inventario de sensores conectados al ESP32, con su imagen y estado.",
+                        )
+                        .size(10.5)
+                        .color(p.text_muted),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::primary_button(ui, p, "Agregar sensor").clicked() {
+                        self.sensor_modal = true;
+                        self.sensor_query.clear();
+                        self.sensor_scroll_top = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            if self.cfg.sensors.is_empty() {
+                theme::inset(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(
+                            "Sin sensores declarados. Usa «Agregar sensor» para abrir el catálogo.",
+                        )
+                        .size(11.0)
+                        .color(p.text_muted),
+                    );
+                });
+            } else {
+                let entries = self.cfg.sensors.clone();
+                let gap = 12.0;
+                let cols = if ui.available_width() >= 760.0 { 2 } else { 1 };
+                let card_w =
+                    ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).max(240.0);
+                let mut pending = None;
+                egui::Grid::new("sensores-config")
+                    .num_columns(cols)
+                    .spacing([gap, gap])
+                    .show(ui, |ui| {
+                        for (i, kind) in entries.iter().copied().enumerate() {
+                            let status = self.sensor_status(kind);
+                            let pins = self.cfg.sensor_pins(kind);
+                            let disabled = self.cfg.is_disabled(kind);
+                            let texture = self.sensor_textures.get(&kind);
+                            if let Some(action) = sensor_config_tile(
+                                ui, p, kind, status, &pins, disabled, texture, card_w,
+                            ) {
+                                pending = Some((kind, action));
+                            }
+                            if (i + 1) % cols == 0 {
+                                ui.end_row();
+                            }
+                        }
+                        if entries.len() % cols != 0 {
+                            ui.end_row();
+                        }
+                    });
+                if let Some((kind, action)) = pending {
+                    let message = match action {
+                        SensorAction::Remove => {
+                            self.cfg.remove_sensor(kind);
+                            format!("{} retirado del inventario", kind.name())
+                        }
+                        SensorAction::Toggle => {
+                            self.cfg.toggle_sensor(kind);
+                            if self.cfg.is_disabled(kind) {
+                                format!("{} desactivado", kind.name())
+                            } else {
+                                format!("{} activado", kind.name())
+                            }
+                        }
+                    };
+                    match self.cfg.save() {
+                        Ok(_) => self.notice = Some(message),
+                        Err(e) => self.notice = Some(e),
+                    }
+                }
+            }
+
+            let missing_climate = self.cfg.active_channel(Channel::Climate).is_none();
+            let missing_gas = self.cfg.active_channel(Channel::Gas).is_none();
+            if missing_climate || missing_gas {
+                ui.add_space(8.0);
+                theme::inset(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let mut text = String::from("Aviso: ");
+                    if missing_climate {
+                        text.push_str("no hay un DHT22 activo; ");
+                    }
+                    if missing_gas {
+                        text.push_str("no hay un MQ activo; ");
+                    }
+                    text.push_str(
+                        "el firmware sigue leyendo los pines de «Pines GPIO» hasta que cambies sensors.cpp.",
+                    );
+                    ui.label(RichText::new(text).size(10.0).color(p.warn));
+                });
+            }
+        });
+    }
+
+    fn sensors_overview(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        temps: &[(u64, f32)],
+        hums: &[(u64, f32)],
+        gas: &[(u64, f32)],
+    ) {
+        theme::card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Sensores conectados")
+                            .size(17.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Imagen, tipo y última lectura de cada sensor del inventario.",
+                        )
+                        .size(10.5)
+                        .color(p.text_muted),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::text_button(ui, p, "Administrar").clicked() {
+                        self.tab = Tab::Config;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            if self.cfg.sensors.is_empty() {
+                ui.label(
+                    RichText::new("No hay sensores en el inventario.")
+                        .size(11.0)
+                        .color(p.text_faint),
+                );
+                return;
+            }
+
+            let entries = self.cfg.sensors.clone();
+            let gap = 12.0;
+            let width = ui.available_width();
+            let cols = if width >= 1080.0 {
+                3
+            } else if width >= 720.0 {
+                2
+            } else {
+                1
+            };
+            let card_w = ((width - gap * (cols - 1) as f32) / cols as f32).max(220.0);
+            egui::Grid::new("sensores-overview")
+                .num_columns(cols)
+                .spacing([gap, gap])
+                .show(ui, |ui| {
+                    for (i, kind) in entries.iter().copied().enumerate() {
+                        let status = self.sensor_status(kind);
+                        let value = self.sensor_value(kind, temps, hums, gas);
+                        let pins = self.cfg.sensor_pins(kind);
+                        let texture = self.sensor_textures.get(&kind);
+                        sensor_overview_tile(
+                            ui, p, kind, status, &pins, &value, texture, card_w,
+                        );
+                        if (i + 1) % cols == 0 {
+                            ui.end_row();
+                        }
+                    }
+                    if entries.len() % cols != 0 {
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    fn sensor_value(
+        &self,
+        kind: SensorKind,
+        temps: &[(u64, f32)],
+        hums: &[(u64, f32)],
+        gas: &[(u64, f32)],
+    ) -> String {
+        match self.sensor_status(kind) {
+            SensorStatus::Disabled => return "Desactivado por el usuario".into(),
+            SensorStatus::Fault => {
+                return match kind.channel() {
+                    Some(Channel::Climate) => "Falla: el DHT22 no respondió".into(),
+                    Some(Channel::Gas) => "Falla: sin lectura del MQ".into(),
+                    None => "Falla de lectura".into(),
+                }
+            }
+            SensorStatus::NeedsFirmware => return "No leído por el firmware actual".into(),
+            SensorStatus::Standby => return "En espera (un sensor por canal)".into(),
+            SensorStatus::Active => {}
+        }
+        match kind.channel() {
+            Some(Channel::Climate) => {
+                let t = temps.last().map(|(_, v)| *v);
+                let h = hums.last().map(|(_, v)| *v);
+                match (t, h) {
+                    (Some(t), Some(h)) => format!("{t:.1} °C · {h:.1} %"),
+                    (Some(t), None) => format!("{t:.1} °C"),
+                    (None, Some(h)) => format!("{h:.1} %"),
+                    (None, None) => "Sin lectura".into(),
+                }
+            }
+            Some(Channel::Gas) => match gas.last() {
+                Some((_, v)) => {
+                    let do_txt = match self.readings.back().and_then(|s| s.mq_do) {
+                        Some(1) => "DO alto",
+                        Some(0) => "DO bajo",
+                        _ => "DO —",
+                    };
+                    format!("{v:.0} ADC · {do_txt}")
+                }
+                None => "Sin lectura".into(),
+            },
+            None => "—".into(),
+        }
+    }
+
+    fn sensor_modal(&mut self, ctx: &egui::Context, p: Palette) {
+        if !self.sensor_modal {
+            return;
+        }
+
+        let panel_w = (ctx.screen_rect().width() - 96.0).clamp(300.0, 980.0);
+        let mut close = false;
+        let mut add = None;
+
+        let response = egui::Modal::new(egui::Id::new("catalogo-sensores"))
+            .frame(theme::card(&p))
+            .show(ctx, |ui| {
+                ui.set_width(panel_w);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Agregar sensor")
+                                .size(20.0)
+                                .strong()
+                                .color(p.text),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Compatible con ESP32 · elige una tarjeta para sumarla al inventario.",
+                            )
+                            .size(11.0)
+                            .color(p.text_muted),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::ghost_button(ui, &p, "Cerrar").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.sensor_query)
+                        .desired_width(panel_w)
+                        .hint_text("Buscar por nombre, gas, interfaz…"),
+                );
+                ui.add_space(8.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    let filters = [
+                        (None, "Todos", p.primary()),
+                        (Some(SensorFamily::Climate), "Clima", p.hum),
+                        (Some(SensorFamily::Gas), "Gas", p.gas),
+                        (Some(SensorFamily::Other), "Otros", p.warn),
+                    ];
+                    for (id, label, dot) in filters {
+                        if theme::chip(ui, &p, self.sensor_family == id, dot, label).clicked() {
+                            self.sensor_family = id;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+
+                let filtered: Vec<SensorKind> = SensorKind::ALL
+                    .iter()
+                    .copied()
+                    .filter(|k| self.sensor_family.map_or(true, |f| k.family() == f))
+                    .filter(|k| k.matches(&self.sensor_query))
+                    .collect();
+
+                if filtered.is_empty() {
+                    theme::inset(&p).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Ningún sensor coincide con la búsqueda.")
+                                .size(11.0)
+                                .color(p.text_muted),
+                        );
+                    });
+                    return;
+                }
+
+                let cols = if panel_w >= 900.0 {
+                    3
+                } else if panel_w >= 560.0 {
+                    2
+                } else {
+                    1
+                };
+                let gap = 12.0;
+                let card_w = ((panel_w - gap * (cols - 1) as f32) / cols as f32).max(240.0);
+                let max_list_h = (ctx.screen_rect().height() - 300.0).clamp(200.0, 560.0);
+                let mut scroll = egui::ScrollArea::vertical()
+                    .id_salt("catalogo-scroll")
+                    .max_height(max_list_h)
+                    .auto_shrink([false, true]);
+                if self.sensor_scroll_top {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                    self.sensor_scroll_top = false;
+                }
+                scroll.show(ui, |ui| {
+                        egui::Grid::new("catalogo-grid")
+                            .num_columns(cols)
+                            .spacing([gap, gap])
+                            .show(ui, |ui| {
+                                for (i, kind) in filtered.iter().copied().enumerate() {
+                                    let owned = self.cfg.has_sensor(kind);
+                                    let texture = self.sensor_textures.get(&kind);
+                                    if sensor_catalog_card(ui, &p, kind, owned, texture, card_w) {
+                                        add = Some(kind);
+                                    }
+                                    if (i + 1) % cols == 0 {
+                                        ui.end_row();
+                                    }
+                                }
+                                if filtered.len() % cols != 0 {
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
+
+        if close || response.backdrop_response.clicked() {
+            self.sensor_modal = false;
+        }
+        if let Some(kind) = add {
+            if self.cfg.add_sensor(kind) {
+                match self.cfg.save() {
+                    Ok(_) => self.notice = Some(format!("{} agregado al inventario", kind.name())),
+                    Err(e) => self.notice = Some(e),
+                }
+            }
+        }
+    }
+}
+
+fn sensor_config_tile(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    kind: SensorKind,
+    status: SensorStatus,
+    pins: &str,
+    disabled: bool,
+    texture: Option<&egui::TextureHandle>,
+    card_w: f32,
+) -> Option<SensorAction> {
+    let mut action = None;
+    egui::Frame::new()
+        .fill(p.surface_container_low())
+        .stroke(Stroke::new(
+            1.0_f32,
+            theme::mix(p.outline_variant(), p.surface_container_low(), 0.2),
+        ))
+        .corner_radius(CornerRadius::same(theme::R_CHIP))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width((card_w - 24.0).max(180.0));
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(62.0), Sense::hover());
+                    sensors::paint_sensor(ui, rect, kind, texture, p);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(kind.title()).size(14.5).strong().color(p.text));
+                        ui.label(
+                            RichText::new(format!("Modelo {} · {}", kind.name(), kind.interface()))
+                                .size(9.5)
+                                .color(p.text_muted),
+                        );
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(kind.measures()).size(10.0).color(p.text_faint));
+                    });
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("Pines · {pins}")).size(10.5).color(p.text));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    theme::pill(ui, p, status.label(), Some(status.color(p)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::text_button(ui, p, "Quitar").clicked() {
+                            action = Some(SensorAction::Remove);
+                        }
+                        let toggle = if disabled { "Activar" } else { "Desactivar" };
+                        if theme::text_button(ui, p, toggle).clicked() {
+                            action = Some(SensorAction::Toggle);
+                        }
+                    });
+                });
+                if kind.support() == Support::NeedsFirmware {
+                    ui.label(
+                        RichText::new("El firmware aún no lo lee")
+                            .size(9.5)
+                            .color(p.warn),
+                    );
+                }
+            });
+        });
+    action
+}
+
+fn sensor_overview_tile(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    kind: SensorKind,
+    status: SensorStatus,
+    pins: &str,
+    value: &str,
+    texture: Option<&egui::TextureHandle>,
+    card_w: f32,
+) {
+    egui::Frame::new()
+        .fill(p.surface_container_low())
+        .stroke(Stroke::new(
+            1.0_f32,
+            theme::mix(p.outline_variant(), p.surface_container_low(), 0.2),
+        ))
+        .corner_radius(CornerRadius::same(theme::R_CHIP))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width((card_w - 24.0).max(190.0));
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                    sensors::paint_sensor(ui, rect, kind, texture, p);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(kind.title()).size(15.0).strong().color(p.text));
+                        ui.label(
+                            RichText::new(format!("Modelo {}", kind.name()))
+                                .size(10.0)
+                                .color(p.text_muted),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}",
+                                kind.family().label(),
+                                kind.interface()
+                            ))
+                            .size(9.5)
+                            .color(p.text_faint),
+                        );
+                        ui.add_space(3.0);
+                        theme::pill(ui, p, status.label(), Some(status.color(p)));
+                    });
+                });
+                ui.add_space(6.0);
+                theme::overline(ui, p, "Pines");
+                ui.label(RichText::new(pins).size(10.5).color(p.text));
+                ui.add_space(3.0);
+                theme::overline(ui, p, "Última lectura");
+                ui.label(RichText::new(value).size(11.5).color(p.text));
+                ui.add_space(3.0);
+                theme::overline(ui, p, "Notas de cableado");
+                ui.label(RichText::new(kind.note()).size(9.5).color(p.text_faint));
+            });
+        });
+}
+
+fn sensor_catalog_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    kind: SensorKind,
+    owned: bool,
+    texture: Option<&egui::TextureHandle>,
+    card_w: f32,
+) -> bool {
+    let mut add = false;
+    egui::Frame::new()
+        .fill(p.surface_container_low())
+        .stroke(Stroke::new(
+            1.0_f32,
+            theme::mix(p.outline_variant(), p.surface_container_low(), 0.2),
+        ))
+        .corner_radius(CornerRadius::same(theme::R_CHIP))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width((card_w - 24.0).max(200.0));
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
+                    sensors::paint_sensor(ui, rect, kind, texture, p);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(kind.title()).size(14.5).strong().color(p.text));
+                        ui.label(
+                            RichText::new(format!(
+                                "Modelo {} · {} · {}",
+                                kind.name(),
+                                kind.interface(),
+                                kind.supply()
+                            ))
+                            .size(9.5)
+                            .color(p.text_muted),
+                        );
+                        ui.label(RichText::new(kind.measures()).size(10.0).color(p.text_faint));
+                    });
+                });
+                ui.add_space(5.0);
+                ui.label(RichText::new(kind.note()).size(9.5).color(p.text_faint));
+                ui.add_space(7.0);
+                ui.horizontal(|ui| {
+                    let color = match kind.support() {
+                        Support::Active => p.ok,
+                        Support::NeedsFirmware => p.warn,
+                    };
+                    theme::pill(ui, p, kind.support().label(), Some(color));
+                    if owned {
+                        theme::pill(ui, p, "Agregado", Some(p.ok));
+                    } else if theme::tonal_button(ui, p, "Agregar").clicked() {
+                        add = true;
+                    }
+                });
+            });
+        });
+    add
 }
 
 // ---------------------------------------------------------------------------
@@ -2032,8 +2693,11 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([900.0, 620.0])
+            .with_min_inner_size([860.0, 540.0])
+            .with_position([0.0, 0.0])
+            .with_maximized(true)
             .with_title("SensorNode RS"),
+        persist_window: false,
         ..Default::default()
     };
     eframe::run_native(

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+use crate::sensors::{Channel, SensorKind, Support};
+
 /// Límites que impone el firmware (`firmware/sensornode/settings.h`).
 /// El DHT22 no refresca más rápido de 2 s.
 pub const MIN_INTERVAL_MS: u32 = 2_000;
@@ -46,6 +48,11 @@ fn default_true() -> bool {
     true
 }
 
+/// Inventario inicial: lo que el firmware actual ya lee.
+fn default_sensors() -> Vec<SensorKind> {
+    vec![SensorKind::Dht22, SensorKind::Mq2]
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Server {
     pub name: String,
@@ -80,6 +87,13 @@ pub struct Config {
     pub ble_name: String,
     // Servidores de destino
     pub servers: Vec<Server>,
+    /// Inventario de sensores declarados (el firmware actual lee un canal de
+    /// clima y uno de gas; el resto queda como declaración explícita).
+    #[serde(default = "default_sensors")]
+    pub sensors: Vec<SensorKind>,
+    /// Sensores del inventario que el usuario desactivó explícitamente.
+    #[serde(default)]
+    pub disabled_sensors: Vec<SensorKind>,
     /// Tema visual; `default` mantiene compatibles los config.json antiguos.
     #[serde(default)]
     pub theme: Theme,
@@ -102,6 +116,8 @@ impl Default for Config {
             ble_enabled: true,
             ble_name: default_ble_name(),
             servers: Vec::new(),
+            sensors: default_sensors(),
+            disabled_sensors: Vec::new(),
             theme: Theme::Dark,
         }
     }
@@ -138,6 +154,78 @@ impl Config {
         self.sample_interval_ms = self
             .sample_interval_ms
             .clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
+        let mut seen = Vec::with_capacity(self.sensors.len());
+        self.sensors.retain(|kind| {
+            if seen.contains(kind) {
+                false
+            } else {
+                seen.push(*kind);
+                true
+            }
+        });
+        self.disabled_sensors.retain(|kind| self.sensors.contains(kind));
+        let mut seen_disabled = Vec::with_capacity(self.disabled_sensors.len());
+        self.disabled_sensors.retain(|kind| {
+            if seen_disabled.contains(kind) {
+                false
+            } else {
+                seen_disabled.push(*kind);
+                true
+            }
+        });
+    }
+
+    pub fn has_sensor(&self, kind: SensorKind) -> bool {
+        self.sensors.contains(&kind)
+    }
+
+    pub fn is_disabled(&self, kind: SensorKind) -> bool {
+        self.disabled_sensors.contains(&kind)
+    }
+
+    /// Agrega un sensor al inventario. Devuelve `false` si ya estaba.
+    pub fn add_sensor(&mut self, kind: SensorKind) -> bool {
+        if self.has_sensor(kind) {
+            return false;
+        }
+        self.sensors.push(kind);
+        true
+    }
+
+    pub fn remove_sensor(&mut self, kind: SensorKind) {
+        self.sensors.retain(|k| *k != kind);
+        self.disabled_sensors.retain(|k| *k != kind);
+    }
+
+    /// Activa o desactiva un sensor del inventario.
+    pub fn toggle_sensor(&mut self, kind: SensorKind) {
+        if let Some(pos) = self.disabled_sensors.iter().position(|k| *k == kind) {
+            self.disabled_sensors.remove(pos);
+        } else if self.has_sensor(kind) {
+            self.disabled_sensors.push(kind);
+        }
+    }
+
+    /// Pines que el firmware usa para el canal del sensor.
+    pub fn sensor_pins(&self, kind: SensorKind) -> String {
+        match kind.channel() {
+            Some(Channel::Climate) => format!("DATA · GPIO{}", self.dht22_pin),
+            Some(Channel::Gas) => format!(
+                "A0 · GPIO{} · DO · GPIO{}",
+                self.mq_a0_pin, self.mq_do_pin
+            ),
+            None => "Sin pin asignado".to_string(),
+        }
+    }
+
+    /// Primer sensor del canal que el firmware puede leer de verdad y que no
+    /// está desactivado.
+    pub fn active_channel(&self, channel: Channel) -> Option<SensorKind> {
+        self.sensors.iter().copied().find(|kind| {
+            kind.channel() == Some(channel)
+                && kind.support() == Support::Active
+                && !self.is_disabled(*kind)
+        })
     }
 
     pub fn save(&self) -> Result<PathBuf, String> {
@@ -267,5 +355,65 @@ mod tests {
         let cfg: Config = serde_json::from_str(json).unwrap();
         assert_eq!(cfg.theme, Theme::Dark);
         assert_eq!(cfg.dht22_pin, 2);
+        assert_eq!(cfg.sensors, vec![SensorKind::Dht22, SensorKind::Mq2]);
+        assert!(cfg.disabled_sensors.is_empty());
+    }
+
+    #[test]
+    fn inventario_por_defecto_y_sin_duplicados() {
+        let mut cfg = Config::default();
+        assert!(cfg.has_sensor(SensorKind::Dht22));
+        assert!(cfg.has_sensor(SensorKind::Mq2));
+
+        assert!(!cfg.add_sensor(SensorKind::Mq2), "no debe duplicar MQ-2");
+        assert!(cfg.add_sensor(SensorKind::Mq7));
+        cfg.sensors.push(SensorKind::Mq7);
+        cfg.sanitize();
+        assert_eq!(
+            cfg.sensors.iter().filter(|k| **k == SensorKind::Mq7).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn agregar_y_quitar_sensores() {
+        let mut cfg = Config::default();
+        cfg.remove_sensor(SensorKind::Mq2);
+        assert!(!cfg.has_sensor(SensorKind::Mq2));
+        assert!(cfg.add_sensor(SensorKind::Bmp280));
+        assert!(cfg.has_sensor(SensorKind::Bmp280));
+        cfg.remove_sensor(SensorKind::Bmp280);
+        assert!(!cfg.has_sensor(SensorKind::Bmp280));
+    }
+
+    #[test]
+    fn canal_activo_ignora_los_que_requieren_firmware() {
+        let mut cfg = Config::default();
+        cfg.sensors = vec![SensorKind::Dht11, SensorKind::Dht22];
+        assert_eq!(cfg.active_channel(Channel::Climate), Some(SensorKind::Dht22));
+        cfg.sensors = vec![SensorKind::Dht11];
+        assert_eq!(cfg.active_channel(Channel::Climate), None);
+    }
+
+    #[test]
+    fn desactivar_un_sensor_lo_saca_del_canal_activo() {
+        let mut cfg = Config::default();
+        cfg.toggle_sensor(SensorKind::Dht22);
+        assert!(cfg.is_disabled(SensorKind::Dht22));
+        assert_eq!(cfg.active_channel(Channel::Climate), None);
+        cfg.toggle_sensor(SensorKind::Dht22);
+        assert!(!cfg.is_disabled(SensorKind::Dht22));
+        assert_eq!(cfg.active_channel(Channel::Climate), Some(SensorKind::Dht22));
+    }
+
+    #[test]
+    fn los_pines_reflejan_la_configuracion() {
+        let cfg = Config::default();
+        assert_eq!(cfg.sensor_pins(SensorKind::Dht22), "DATA · GPIO4");
+        assert_eq!(
+            cfg.sensor_pins(SensorKind::Mq2),
+            "A0 · GPIO34 · DO · GPIO25"
+        );
+        assert_eq!(cfg.sensor_pins(SensorKind::Bmp280), "Sin pin asignado");
     }
 }

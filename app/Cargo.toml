@@ -18,5 +18,6 @@ serialport = "4"
 dirs = "6"
 btleplug = "0.11"
 futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 uuid = "1"

@@ -8,7 +8,8 @@ están en español; mantén ese idioma en docs, mensajes y commits.
 
 | Ruta | Qué es |
 | --- | --- |
-| `app/` | Único miembro del workspace Cargo; binario `sensornode-rs`. Casi toda la UI y el estado están en `main.rs` (~1.9k líneas, cinco vistas); `theme.rs` = paleta, `charts.rs` = gráficos con el painter, `serial.rs` = parser del protocolo, `api.rs` = cliente HTTP, `ble.rs` = enlace BLE. |
+| `app/` | Único miembro del workspace Cargo; binario `sensornode-rs`. Casi toda la UI y el estado están en `main.rs` (~2.7k líneas, cinco `Tab`: Dashboard, Config, Link, Servers, Data); `theme.rs` = paleta/tokens, `charts.rs` = gráficos con el painter, `serial.rs` = parser del protocolo, `api.rs` = cliente HTTP, `ble.rs` = enlace BLE, `link.rs` = enum que unifica los tres enlaces, `sensors.rs` = catálogo, texturas PNG e inventario. |
+| `assets/sensors/` | PNG 256×256 originales (CC0) y SVG fuente. La app los embebe con `include_bytes!`; se regeneran con `scripts/generate-sensor-icons.py` (necesita `rsvg-convert`). |
 | `firmware/sensornode/` | Sketch Arduino C++ (arduino-cli). `build/` es artefacto ignorado. |
 | `firmware/releases/v0.2.0/` | Binarios compilados **versionados en git**; no se regeneran solos. |
 | `container/` | `app.py` (FastAPI + SQLite) + Dockerfile/compose/systemd/tunnel; sirve `web/` en `/`. |
@@ -38,6 +39,8 @@ publica con tags `v*`. La única verificación ejecutable es `cargo test`.
 El test `lee_de_un_servidor_http_real` levanta un `TcpListener` local; no usa red externa.
 En Linux, compilar exige `pkg-config libudev-dev libdbus-1-dev libxkbcommon-dev
 libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
+Para leer el puerto serie sin `sudo`, el usuario debe estar en `uucp` (Arch) o
+`dialout` (Debian/Ubuntu); el cambio de grupo requiere volver a iniciar sesión.
 
 ## Trampas verificadas
 
@@ -60,9 +63,10 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
   solo acepta `http://` (sin TLS). No introduzcas `reqwest`/cliente async para una petición.
 - **Duplicación deliberada**: pines (DHT 4, MQ A0 34, MQ DO 25), intervalo 5000 ms, URL
   `http://192.168.1.174:8080` y nombre BLE `SensorNode-RS` viven en `app/src/config.rs` y
-  `firmware/sensornode/settings.h`. Los colores nacen en `app/src/theme.rs` y se replican
-  a mano en `web/styles.css` (hoy coinciden, pero nadie los sincroniza). Cambiar un valor
-  exige tocar ambos lados. El intervalo de muestreo
+  `firmware/sensornode/settings.h`. Los colores nacen en `app/src/theme.rs` y `web/styles.css`
+  mantiene su propia copia: **ya no coinciden exactamente** (p. ej. accent oscuro
+  `#B6D0AD` en la app vs `#4fd1a5` en la web) y nadie las sincroniza. Cambiar un valor
+  exige tocar ambos lados y actualizar `?v=` si es CSS. El intervalo de muestreo
   válido es **2000–600000 ms** y lo acotan app y firmware; en la web `intervalMs` es solo
   la cadencia de sondeo (mín. 2000 ms), no la del ESP32.
 - **La versión está repartida**: `Cargo.toml`, `container/app.py`, `settings.h`
@@ -78,9 +82,23 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
   exige tocar los cuatro; `docs/protocolo-serie.md` manda.
 - **Respuesta de la API**: `GET /api/readings` devuelve `{"readings": [...], "count": n}`
   (la web acepta también un array pelado) y `since` va en **ms**. La retención borra las
-  filas más viejas al superar `SENSORNODE_MAX_ROWS` (200 000 por defecto; solo
-  `compose.yaml` lo fija, `run.sh` y la unidad systemd usan el default); no asumas
-  historial completo.
+  filas más viejas al superar `SENSORNODE_MAX_ROWS`: 200 000 por defecto, fijado tanto en
+  `app.py` como en el `ENV` del `Dockerfile` (y repetido en `compose.yaml`); no asumas
+  historial completo. La base vive en el volumen `sensornode-data` (`/data/sensornode.db`).
+- **El enlace Wi-Fi es de solo lectura**: `ApiLink::send` devuelve error y
+  `Link::writable()` es `false`; la configuración solo se envía por cable o BLE. No
+  añadas escritura por HTTP sin cambiar ese contrato.
+- **El catálogo de sensores no cambia el firmware**: `app/src/sensors.rs` declara 16
+  tipos con PNG embebidos y el inventario se guarda en `config.json` (`sensors` +
+  `disabled_sensors`), pero el firmware solo lee un canal de clima y uno de gas. DHT22
+  y los MQ-x están `Support::Active`; DHT11, BMP280, LDR, suelo y PIR son
+  `NeedsFirmware` y la UI los marca así. El inventario **no** se envía en
+  `to_device_payload`; no presentes los sensores «en espera», «desactivados» o
+  «requieren firmware» como lecturas reales. Los estados del panel son Activo,
+  Desactivado, Falla, En espera y Requiere firmware.
+- **PNG de sensores**: `assets/sensors/*.png` son originales (CC0, ver su README) y se
+  embeben en el binario. Si editas un SVG o un PNG hay que recompilar; para regenerar
+  todo usa `python3 scripts/generate-sensor-icons.py` (requiere `rsvg-convert`).
 - **La web no es 100 % offline**: `index.html` carga Roboto Flex desde
   `fonts.googleapis.com`. Sin red cae a la pila del sistema y el diseño cambia; no la
   presentes como "sin dependencias". El CSS usa `@layer` y `color-mix(in oklch, …)`
@@ -98,8 +116,8 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
   el contrato, conserva esa clave.
 - **Secretos**: `~/.config/sensornode-rs/config.json` puede contener la contraseña Wi-Fi;
   se redacta en logs y en `status` del firmware. Nunca la escribas en docs, commits ni
-  memoria. Ojo: el README afirma que se crea `0600`, pero `Config::save` usa `fs::write`
-  sin fijar permisos; no repitas esa garantía.
+  memoria. `Config::save` usa `fs::write` y **no fija `0600`** (queda con el umask); el
+  README ya lo dice, no prometas permisos `0600`.
 - **Seguridad del servidor**: sin autenticación ni TLS, pensado para LAN; CORS `*` es
   intencional para clientes de desarrollo. No publiques el 8080 a Internet.
 - **Cloudflare Quick Tunnel**: `container/tunnel.sh` crea `sensornode-tunnel` con
@@ -114,10 +132,11 @@ libwayland-dev libgl1-mesa-dev` (btleplug usa BlueZ/D-Bus).
   `MOTION_FAST/MOTION/MOTION_SLOW`). No metas hex ni radios sueltos en `main.rs`.
 - Anima con `ui.ctx().animate_bool_with_time` / `animate_value_with_time` y `theme::mix`;
   el revelado del gráfico usa `TrendData::reveal`.
-- El contenido se centra y limita a 1560 px (Panel) o 1120 px (formularios) en `update`;
-  las vistas nuevas pasan por `view_body`.
-- La web anima en el bloque final de `web/styles.css` y con `tweenNumber`/`reveal` en
-  `web/app.js`. Respeta `prefers-reduced-motion`; no añadas movimiento sin ese guard.
+- El contenido se centra y limita a 1560 px en `Dashboard` y 1120 px en el resto de
+  vistas (en `update`); las vistas nuevas pasan por `view_body`.
+- La web anima con `tweenNumber` en `web/app.js` y keyframes/transiciones en el bloque
+  final de `web/styles.css`; no hay helper `reveal` en JS. Respeta
+  `prefers-reduced-motion` (ya hay guardas); no añadas movimiento sin ese guard.
 - Cambiar un color o una forma en `theme.rs` exige replicarlo a mano en `web/styles.css`
   (no comparten código).
 
