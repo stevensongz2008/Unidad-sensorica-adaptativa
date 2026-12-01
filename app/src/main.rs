@@ -2,6 +2,7 @@ mod api;
 mod ble;
 mod charts;
 mod config;
+mod firmware;
 mod link;
 mod sensors;
 mod serial;
@@ -10,7 +11,10 @@ mod theme;
 use api::ApiLink;
 use ble::BleLink;
 use charts::{bar_spark, ring, sparkline, trend, RingData, TrendData};
-use config::{Config, LinkMode, Server, Theme, MAX_INTERVAL_MS, MIN_INTERVAL_MS};
+use config::{
+    is_adc_pin, pins_of, Config, LinkMode, Server, Theme, WireField, MAX_INTERVAL_MS, MAX_SENSORS,
+    MIN_INTERVAL_MS,
+};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2,
 };
@@ -18,8 +22,8 @@ use link::Link;
 use sensors::{Channel, Family as SensorFamily, SensorKind, Support};
 use serial::{Event, SerialLink};
 use std::collections::{HashMap, VecDeque};
-use std::sync::mpsc::Receiver;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use theme::{Icon, Palette};
 
 const MAX_READINGS: usize = 5000;
@@ -28,6 +32,7 @@ const MAX_READINGS: usize = 5000;
 enum Tab {
     Dashboard,
     Config,
+    Firmware,
     Link,
     Servers,
     Data,
@@ -38,6 +43,7 @@ impl Tab {
         match self {
             Tab::Dashboard => "Panel de control",
             Tab::Config => "Configuración",
+            Tab::Firmware => "Firmware",
             Tab::Link => "Enlace",
             Tab::Servers => "Servidores",
             Tab::Data => "Datos",
@@ -48,6 +54,7 @@ impl Tab {
         match self {
             Tab::Dashboard => "Telemetría ambiental y de gas en tiempo real",
             Tab::Config => "Pines, muestreo y envío de configuración al ESP32",
+            Tab::Firmware => "Generar la cabecera, compilar y flashear el ESP32",
             Tab::Link => "Cable, Bluetooth LE o Wi-Fi",
             Tab::Servers => "Destinos de telemetría y prueba de conectividad",
             Tab::Data => "Historial de muestras y exportación",
@@ -58,6 +65,7 @@ impl Tab {
         match self {
             Tab::Dashboard => Icon::Dashboard,
             Tab::Config => Icon::Sliders,
+            Tab::Firmware => Icon::Chip,
             Tab::Link => Icon::Link,
             Tab::Servers => Icon::Servers,
             Tab::Data => Icon::Table,
@@ -68,9 +76,10 @@ impl Tab {
         match self {
             Tab::Dashboard => 0,
             Tab::Config => 1,
-            Tab::Link => 2,
-            Tab::Servers => 3,
-            Tab::Data => 4,
+            Tab::Firmware => 2,
+            Tab::Link => 3,
+            Tab::Servers => 4,
+            Tab::Data => 5,
         }
     }
 }
@@ -99,7 +108,7 @@ enum SensorStatus {
     Disabled,
     Fault,
     Standby,
-    NeedsFirmware,
+    NotCompiled,
 }
 
 impl SensorStatus {
@@ -109,7 +118,7 @@ impl SensorStatus {
             SensorStatus::Disabled => "Desactivado",
             SensorStatus::Fault => "Falla",
             SensorStatus::Standby => "En espera",
-            SensorStatus::NeedsFirmware => "Requiere firmware",
+            SensorStatus::NotCompiled => "Sin compilar",
         }
     }
 
@@ -119,7 +128,7 @@ impl SensorStatus {
             SensorStatus::Disabled => p.text_faint,
             SensorStatus::Fault => p.danger,
             SensorStatus::Standby => p.text_muted,
-            SensorStatus::NeedsFirmware => p.warn,
+            SensorStatus::NotCompiled => p.warn,
         }
     }
 }
@@ -131,14 +140,56 @@ enum SensorAction {
     Toggle,
 }
 
+/// Estado de la compilación del firmware.
+enum BuildState {
+    Idle,
+    Running,
+    Ok(String),
+    Failed(String),
+}
+
 #[derive(Clone)]
 struct Sample {
     ts: u64,
-    t: Option<f32>,
-    h: Option<f32>,
-    mq_a0: Option<u16>,
-    mq_do: Option<u8>,
-    dht_ok: Option<bool>,
+    reading: serial::Reading,
+}
+
+impl Sample {
+    /// Valor de una clave del objeto aditivo `sensors`; si el firmware aún no
+    /// lo emite (v0.2), cae a los campos legacy del dueño del canal.
+    fn value_for(&self, kind: SensorKind, key: &str, legacy_owner: bool) -> Option<f64> {
+        if let Some(value) = self.reading.sensor_value(kind.protocol_type(), key) {
+            return Some(value);
+        }
+        if !legacy_owner || !self.reading.sensors.is_empty() {
+            return None;
+        }
+        match (kind.family(), key) {
+            (SensorFamily::Climate, "t") => self.reading.t.map(f64::from),
+            (SensorFamily::Climate, "h") => self.reading.h.map(f64::from),
+            (SensorFamily::Gas, "a0") => self.reading.mq_a0.map(f64::from),
+            (SensorFamily::Gas, "do") => self.reading.mq_do.map(f64::from),
+            _ => None,
+        }
+    }
+
+    fn has_sensor(&self, kind: SensorKind) -> bool {
+        self.reading.sensors.contains_key(kind.protocol_type())
+    }
+
+    /// ¿La muestra trae algún dato legacy de este canal? Sirve para encontrar
+    /// la última lectura de un firmware que no emite `sensors`.
+    fn has_legacy(&self, kind: SensorKind) -> bool {
+        match kind.family() {
+            SensorFamily::Climate => {
+                self.reading.dht_ok.is_some()
+                    || self.reading.t.is_some()
+                    || self.reading.h.is_some()
+            }
+            SensorFamily::Gas => self.reading.mq_a0.is_some() || self.reading.mq_do.is_some(),
+            SensorFamily::Other => false,
+        }
+    }
 }
 
 struct App {
@@ -173,6 +224,18 @@ struct App {
     sensor_textures: HashMap<SensorKind, egui::TextureHandle>,
     /// Intentos de maximizar al abrir (Wayland ignora el primer frame).
     maximize_attempts: u8,
+    /// Compilación/flasheo del firmware con arduino-cli.
+    build: Option<firmware::BuildHandle>,
+    build_log: VecDeque<String>,
+    build_state: BuildState,
+    build_phase: firmware::Phase,
+    build_started: u64,
+    build_header: String,
+    firmware_dirty: bool,
+    arduino_cli: Option<bool>,
+    /// La cabecera generada necesita reescribirse tras un cambio.
+    header_dirty: bool,
+    header_change_at: Option<Instant>,
 }
 
 impl App {
@@ -181,6 +244,15 @@ impl App {
         let (probe_tx, probes) = std::sync::mpsc::channel();
         let ports = serial::available_ports();
         let sensor_textures = sensors::load_textures(&cc.egui_ctx);
+        let firmware_dirty = !firmware::is_header_current(&cfg);
+        let build_header = firmware::generate_header(&cfg);
+        let arduino_cli = Some(firmware::arduino_cli_available());
+        let header_dirty = firmware_dirty;
+        let header_change_at = if header_dirty {
+            Some(Instant::now())
+        } else {
+            None
+        };
         Self {
             cfg,
             tab: Tab::Dashboard,
@@ -207,6 +279,16 @@ impl App {
             sensor_scroll_top: false,
             sensor_textures,
             maximize_attempts: 0,
+            build: None,
+            build_log: VecDeque::new(),
+            build_state: BuildState::Idle,
+            build_phase: firmware::Phase::Compiling,
+            build_started: 0,
+            build_header,
+            firmware_dirty,
+            arduino_cli,
+            header_dirty,
+            header_change_at,
         }
     }
 
@@ -218,6 +300,58 @@ impl App {
         self.log.push_back(msg.into());
         while self.log.len() > 300 {
             self.log.pop_front();
+        }
+    }
+
+    fn push_build_log(&mut self, line: impl Into<String>) {
+        push_build_line(&mut self.build_log, line);
+    }
+
+    fn mark_firmware_dirty(&mut self) {
+        self.firmware_dirty = true;
+        self.header_dirty = true;
+        self.header_change_at = Some(Instant::now());
+    }
+
+    fn poll_firmware_build(&mut self, ctx: &egui::Context) {
+        let Some(build) = self.build.take() else {
+            return;
+        };
+        let mut finished = false;
+        loop {
+            match build.rx.try_recv() {
+                Ok(event) => {
+                    if apply_build_event(
+                        &mut self.build_state,
+                        &mut self.build_phase,
+                        &mut self.build_log,
+                        event,
+                    ) {
+                        finished = true;
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    // El hilo murió sin mandar `Finished`: jamás dejamos la
+                    // card en `Running`, porque eso bloquea los botones.
+                    build_closed_without_result(&mut self.build_state, &mut self.build_log);
+                    finished = true;
+                    break;
+                }
+            }
+        }
+        if finished {
+            self.firmware_dirty = match &self.build_state {
+                BuildState::Ok(_) => self.build_header != firmware::generate_header(&self.cfg),
+                _ => true,
+            };
+            // Refresco inmediato para que se vea el resultado sin depender
+            // de que llegue un evento de entrada.
+            ctx.request_repaint();
+        } else {
+            self.build = Some(build);
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
     }
 
@@ -279,16 +413,15 @@ impl App {
                 }
                 Event::Line(l) => self.push_log(format!("< {l}")),
                 Event::Reading(r) => {
-                    self.readings.push_back(Sample {
-                        ts: r.ts.unwrap_or_else(now_secs),
-                        t: r.t,
-                        h: r.h,
-                        mq_a0: r
-                            .mq_a0
-                            .map(|v| v.round().clamp(0.0, u16::MAX as f32) as u16),
-                        mq_do: r.mq_do,
-                        dht_ok: r.dht_ok,
-                    });
+                    if r.t.is_none()
+                        && r.h.is_none()
+                        && r.mq_a0.is_none()
+                        && r.sensors.is_empty()
+                    {
+                        continue; // boot/status/ack no son muestras
+                    }
+                    let ts = r.ts.unwrap_or_else(now_secs);
+                    self.readings.push_back(Sample { ts, reading: r });
                     while self.readings.len() > MAX_READINGS {
                         self.readings.pop_front();
                     }
@@ -366,10 +499,13 @@ impl App {
             out.push_str(&format!(
                 "{},{},{},{},{}\n",
                 s.ts,
-                s.t.map(|v| format!("{v:.2}")).unwrap_or_default(),
-                s.h.map(|v| format!("{v:.2}")).unwrap_or_default(),
-                s.mq_a0.map(|v| v.to_string()).unwrap_or_default(),
-                s.mq_do.map(|v| v.to_string()).unwrap_or_default(),
+                s.reading.t.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                s.reading.h.map(|v| format!("{v:.2}")).unwrap_or_default(),
+                s.reading
+                    .mq_a0
+                    .map(|v| (v.round() as u16).to_string())
+                    .unwrap_or_default(),
+                s.reading.mq_do.map(|v| v.to_string()).unwrap_or_default(),
             ));
         }
         match std::fs::write(&path, out) {
@@ -418,6 +554,29 @@ impl eframe::App for App {
         self.poll_link();
         while let Ok(res) = self.probes.try_recv() {
             self.probe_result = Some(res);
+        }
+        self.poll_firmware_build(ctx);
+        if self.header_dirty {
+            ctx.request_repaint_after(Duration::from_millis(200));
+            if let Some(at) = self.header_change_at {
+                if at.elapsed() >= Duration::from_millis(700) {
+                    match firmware::write_header(&self.cfg) {
+                        Ok(path) => {
+                            self.push_build_log(format!(
+                                "Cabecera actualizada: {}",
+                                path.display()
+                            ));
+                        }
+                        Err(e) => {
+                            self.push_build_log(format!(
+                                "No se pudo actualizar la cabecera: {e}"
+                            ));
+                        }
+                    }
+                    self.header_dirty = false;
+                    self.header_change_at = None;
+                }
+            }
         }
         if self.link.is_some() {
             // Refresco periódico mientras hay enlace activo.
@@ -482,6 +641,7 @@ impl App {
         match self.tab {
             Tab::Dashboard => self.ui_dashboard(ui, p),
             Tab::Config => self.ui_config(ui, p),
+            Tab::Firmware => self.ui_firmware(ui, p),
             Tab::Link => self.ui_link(ui, p),
             Tab::Servers => self.ui_servers(ui, p),
             Tab::Data => self.ui_data(ui, p),
@@ -658,6 +818,7 @@ impl App {
                 let tabs = [
                     Tab::Dashboard,
                     Tab::Config,
+                    Tab::Firmware,
                     Tab::Link,
                     Tab::Servers,
                     Tab::Data,
@@ -665,6 +826,7 @@ impl App {
                 let items = [
                     (Tab::Dashboard.icon(), "Panel"),
                     (Tab::Config.icon(), "Configuración"),
+                    (Tab::Firmware.icon(), "Firmware"),
                     (Tab::Link.icon(), "Enlace"),
                     (Tab::Servers.icon(), "Servidores"),
                     (Tab::Data.icon(), "Datos"),
@@ -707,17 +869,17 @@ impl App {
         let temps: Vec<(u64, f32)> = self
             .readings
             .iter()
-            .filter_map(|s| s.t.map(|v| (s.ts, v)))
+            .filter_map(|s| s.reading.t.map(|v| (s.ts, v)))
             .collect();
         let hums: Vec<(u64, f32)> = self
             .readings
             .iter()
-            .filter_map(|s| s.h.map(|v| (s.ts, v)))
+            .filter_map(|s| s.reading.h.map(|v| (s.ts, v)))
             .collect();
         let gas: Vec<(u64, f32)> = self
             .readings
             .iter()
-            .filter_map(|s| s.mq_a0.map(|v| (s.ts, v as f32)))
+            .filter_map(|s| s.reading.mq_a0.map(|v| (s.ts, v)))
             .collect();
 
         egui::ScrollArea::vertical()
@@ -750,7 +912,7 @@ impl App {
                 });
                 ui.add_space(10.0);
 
-                self.sensors_overview(ui, &p, &temps, &hums, &gas);
+                self.sensors_overview(ui, &p);
                 ui.add_space(12.0);
 
                 self.kpi_row(ui, &p, &temps, &hums, &gas);
@@ -816,7 +978,7 @@ impl App {
         };
         let gas_foot = match gas.last() {
             Some(_) => {
-                let do_txt = match self.readings.back().and_then(|s| s.mq_do) {
+                let do_txt = match self.readings.back().and_then(|s| s.reading.mq_do) {
                     Some(1) => "DO alto",
                     Some(0) => "DO bajo",
                     _ => "DO —",
@@ -1195,7 +1357,7 @@ impl App {
             ui.separator();
             ui.add_space(4.0);
 
-            let (do_text, do_color) = match last_sample.and_then(|s| s.mq_do) {
+            let (do_text, do_color) = match last_sample.and_then(|s| s.reading.mq_do) {
                 Some(1) => ("ALTO · sobre umbral".to_string(), p.warn),
                 Some(0) => ("BAJO".to_string(), p.ok),
                 _ => ("—".to_string(), p.text_faint),
@@ -1286,20 +1448,23 @@ impl App {
                                 .color(p.text_muted),
                         );
                         ui.label(
-                            RichText::new(fmt_opt(s.t, 1))
+                            RichText::new(fmt_opt(s.reading.t, 1))
                                 .monospace()
                                 .size(11.0)
                                 .color(p.text),
                         );
                         ui.label(
-                            RichText::new(fmt_opt(s.h, 1))
+                            RichText::new(fmt_opt(s.reading.h, 1))
                                 .monospace()
                                 .size(11.0)
                                 .color(p.text),
                         );
                         ui.label(
                             RichText::new(
-                                s.mq_a0.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                s.reading
+                                    .mq_a0
+                                    .map(|v| (v.round() as u16).to_string())
+                                    .unwrap_or_else(|| "—".into()),
                             )
                             .monospace()
                             .size(11.0)
@@ -1307,7 +1472,7 @@ impl App {
                         );
                         ui.label(
                             RichText::new(
-                                s.mq_do.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                                s.reading.mq_do.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
                             )
                             .monospace()
                             .size(11.0)
@@ -1326,6 +1491,7 @@ impl App {
 
 impl App {
     fn ui_config(&mut self, ui: &mut egui::Ui, p: Palette) {
+        let wiring_before = self.cfg.wiring.clone();
         egui::ScrollArea::vertical()
             .id_salt("config-scroll")
             .auto_shrink([false, false])
@@ -1337,62 +1503,16 @@ impl App {
                     theme::card(&p1).show(&mut cols[0], |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height(206.0);
-                        ui.label(RichText::new("Pines GPIO").size(17.0).strong().color(p1.text));
                         ui.label(
-                            RichText::new("Deben coincidir con el cableado del firmware.")
-                                .size(10.5)
-                                .color(p1.text_muted),
-                        );
-                        ui.add_space(10.0);
-                        field(ui, &p1, "DHT22 · DATA", |ui| {
-                            ui.add_sized(
-                                [92.0, 26.0],
-                                egui::DragValue::new(&mut self.cfg.dht22_pin)
-                                    .range(0..=39)
-                                    .speed(0.1),
-                            );
-                        });
-                        field(ui, &p1, "MQ · A0 (analógico)", |ui| {
-                            ui.add_sized(
-                                [92.0, 26.0],
-                                egui::DragValue::new(&mut self.cfg.mq_a0_pin)
-                                    .range(0..=39)
-                                    .speed(0.1),
-                            );
-                        });
-                        field(ui, &p1, "MQ · DO (digital)", |ui| {
-                            ui.add_sized(
-                                [92.0, 26.0],
-                                egui::DragValue::new(&mut self.cfg.mq_do_pin)
-                                    .range(0..=39)
-                                    .speed(0.1),
-                            );
-                        });
-                        ui.add_space(6.0);
-                        theme::inset(&p1).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new("ADC1 en GPIO32–39 es obligatorio para MQ en modo analógico.")
-                                    .size(10.0)
-                                    .color(p1.text_muted),
-                            );
-                        });
-                    });
-
-                    let p2 = p;
-                    theme::card(&p2).show(&mut cols[1], |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.set_min_height(206.0);
-                        ui.label(
-                            RichText::new("Muestreo").size(17.0).strong().color(p2.text),
+                            RichText::new("Muestreo").size(17.0).strong().color(p1.text),
                         );
                         ui.label(
                             RichText::new("Intervalo entre lecturas del ESP32.")
                                 .size(10.5)
-                                .color(p2.text_muted),
+                                .color(p1.text_muted),
                         );
                         ui.add_space(10.0);
-                        field(ui, &p2, "Intervalo", |ui| {
+                        field(ui, &p1, "Intervalo", |ui| {
                             ui.add_sized(
                                 [104.0, 26.0],
                                 egui::DragValue::new(&mut self.cfg.sample_interval_ms)
@@ -1401,7 +1521,7 @@ impl App {
                                     .suffix(" ms"),
                             );
                         });
-                        field(ui, &p2, "Equivale a", |ui| {
+                        field(ui, &p1, "Equivale a", |ui| {
                             ui.label(
                                 RichText::new(format!(
                                     "{:.1} s · {:.0}/min",
@@ -1409,18 +1529,18 @@ impl App {
                                     60_000.0 / self.cfg.sample_interval_ms.max(1) as f32
                                 ))
                                 .size(11.5)
-                                .color(p2.text_muted),
+                                .color(p1.text_muted),
                             );
                         });
                         let writable = self.has_write_link();
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             ui.add_enabled_ui(writable, |ui| {
-                                if theme::primary_button(ui, &p2, "Enviar al ESP32").clicked() {
+                                if theme::primary_button(ui, &p1, "Enviar al ESP32").clicked() {
                                     self.send_config();
                                 }
                             });
-                            if theme::tonal_button(ui, &p2, "Ver JSON").clicked() {
+                            if theme::tonal_button(ui, &p1, "Ver JSON").clicked() {
                                 self.notice = Some(self.cfg.to_device_payload());
                             }
                         });
@@ -1428,7 +1548,7 @@ impl App {
                             ui.label(
                                 RichText::new("Conecta Cable o BLE para enviar al ESP32.")
                                     .size(10.0)
-                                    .color(p2.warn),
+                                    .color(p1.warn),
                             );
                         } else {
                             ui.label(
@@ -1436,24 +1556,75 @@ impl App {
                                     "«Guardar en el PC» solo guarda aquí; para aplicarlo en el ESP32 usa «Enviar al ESP32».",
                                 )
                                 .size(10.0)
-                                .color(p2.text_muted),
+                                .color(p1.text_muted),
+                            );
+                        }
+                    });
+
+                    let p2 = p;
+                    theme::card(&p2).show(&mut cols[1], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(206.0);
+                        ui.label(
+                            RichText::new("Notas de cableado")
+                                .size(17.0)
+                                .strong()
+                                .color(p2.text),
+                        );
+                        ui.add_space(6.0);
+                        for note in [
+                            "Cada tarjeta escribe sus propios GPIO en generated_config.h; no hay pines globales.",
+                            "ADC1 en GPIO32–39 es obligatorio para el MQ analógico con Wi-Fi activo.",
+                            "DHT22 necesita pull-up de 4.7 kΩ a 3V3.",
+                            "Si el módulo MQ se alimenta a 5 V, A0 debe pasar por un divisor antes del GPIO.",
+                            "Los sensores MQ requieren 24–48 h de burn-in antes de calibrar.",
+                        ] {
+                            ui.label(
+                                RichText::new(format!("•  {note}"))
+                                    .size(10.5)
+                                    .color(p2.text_muted),
                             );
                         }
                     });
                 });
+                ui.add_space(6.0);
+            });
+        if wiring_before != self.cfg.wiring {
+            self.mark_firmware_dirty();
+        }
+    }
+}
 
+// ---------------------------------------------------------------------------
+// Firmware
+// ---------------------------------------------------------------------------
+
+impl App {
+    fn ui_firmware(&mut self, ui: &mut egui::Ui, p: Palette) {
+        egui::ScrollArea::vertical()
+            .id_salt("firmware-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.firmware_card(ui, &p);
                 ui.add_space(12.0);
-                theme::card(&p).show(ui, |ui| {
+                theme::inset(&p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Notas de cableado").size(17.0).strong().color(p.text));
-                    ui.add_space(6.0);
-                    for note in [
-                        "DHT22 necesita pull-up de 4.7 kΩ a 3V3.",
-                        "Si el módulo MQ se alimenta a 5 V, A0 debe pasar por un divisor antes de GPIO34.",
-                        "Los sensores MQ requieren 24–48 h de burn-in antes de calibrar.",
-                    ] {
-                        ui.label(RichText::new(format!("•  {note}")).size(11.0).color(p.text_muted));
-                    }
+                    ui.label(
+                        RichText::new("Cómo funciona")
+                            .size(12.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "1. La app escribe generated_config.h con una tabla de hasta 8 sensores del inventario, cada uno con sus pines.\n\
+                             2. arduino-cli compila con el FQBN y deja el binario en dist/firmware.\n\
+                             3. «Compilar y flashear» sube por el puerto serie, desconecta el enlace y reenvía pines/intervalo.\n\
+                             Los pines se cambian en caliente; el tipo de sensor exige recompilar. El sketch compila, pero no se ha probado con hardware.",
+                        )
+                        .size(10.5)
+                        .color(p.text_muted),
+                    );
                 });
                 ui.add_space(6.0);
             });
@@ -1465,39 +1636,21 @@ impl App {
 // ---------------------------------------------------------------------------
 
 impl App {
-    /// Estado de un sensor frente al firmware actual.
+    /// Estado de un sensor frente al firmware y su cableado.
     fn sensor_status(&self, kind: SensorKind) -> SensorStatus {
         if self.cfg.is_disabled(kind) {
             return SensorStatus::Disabled;
         }
-        if kind.support() == Support::NeedsFirmware {
-            return SensorStatus::NeedsFirmware;
+        if !self.is_compiled(kind) {
+            return SensorStatus::NotCompiled;
         }
-        match kind.channel() {
-            Some(channel) if self.cfg.active_channel(channel) == Some(kind) => {
-                if self.channel_fault(kind) {
-                    SensorStatus::Fault
-                } else {
-                    SensorStatus::Active
-                }
-            }
-            Some(_) => SensorStatus::Standby,
-            None => SensorStatus::NeedsFirmware,
-        }
-    }
-
-    /// ¿La última muestra del canal llegó sin dato válido?
-    fn channel_fault(&self, kind: SensorKind) -> bool {
-        let Some(last) = self.readings.back() else {
-            return false;
-        };
-        match kind.channel() {
-            Some(Channel::Climate) => match last.dht_ok {
-                Some(ok) => !ok,
-                None => last.t.is_none() || last.h.is_none(),
-            },
-            Some(Channel::Gas) => last.mq_a0.is_none(),
-            None => false,
+        if self.sensor_fault(kind) {
+            SensorStatus::Fault
+        } else if self.latest_sample_for(kind).is_some() {
+            SensorStatus::Active
+        } else {
+            // Compilado y cableado, pero aún no ha llegado ninguna muestra suya.
+            SensorStatus::Standby
         }
     }
 
@@ -1554,11 +1707,19 @@ impl App {
                     .show(ui, |ui| {
                         for (i, kind) in entries.iter().copied().enumerate() {
                             let status = self.sensor_status(kind);
-                            let pins = self.cfg.sensor_pins(kind);
                             let disabled = self.cfg.is_disabled(kind);
-                            let texture = self.sensor_textures.get(&kind);
+                            let readout = self.sensor_readout(kind);
+                            let texture = self.sensor_textures.get(&kind).cloned();
                             if let Some(action) = sensor_config_tile(
-                                ui, p, kind, status, &pins, disabled, texture, card_w,
+                                ui,
+                                p,
+                                kind,
+                                status,
+                                disabled,
+                                texture.as_ref(),
+                                &readout,
+                                card_w,
+                                &mut self.cfg,
                             ) {
                                 pending = Some((kind, action));
                             }
@@ -1589,6 +1750,7 @@ impl App {
                         Ok(_) => self.notice = Some(message),
                         Err(e) => self.notice = Some(e),
                     }
+                    self.mark_firmware_dirty();
                 }
             }
 
@@ -1600,13 +1762,13 @@ impl App {
                     ui.set_width(ui.available_width());
                     let mut text = String::from("Aviso: ");
                     if missing_climate {
-                        text.push_str("no hay un DHT22 activo; ");
+                        text.push_str("el inventario no tiene un sensor de clima activo; ");
                     }
                     if missing_gas {
-                        text.push_str("no hay un MQ activo; ");
+                        text.push_str("el inventario no tiene un sensor de gas activo; ");
                     }
                     text.push_str(
-                        "el firmware sigue leyendo los pines de «Pines GPIO» hasta que cambies sensors.cpp.",
+                        "la tabla del firmware se genera solo con los sensores declarados.",
                     );
                     ui.label(RichText::new(text).size(10.0).color(p.warn));
                 });
@@ -1614,14 +1776,270 @@ impl App {
         });
     }
 
-    fn sensors_overview(
-        &mut self,
-        ui: &mut egui::Ui,
-        p: &Palette,
-        temps: &[(u64, f32)],
-        hums: &[(u64, f32)],
-        gas: &[(u64, f32)],
-    ) {
+    fn start_firmware_build(&mut self, upload: bool) {
+        if matches!(&self.build_state, BuildState::Running) {
+            return;
+        }
+        if !self.arduino_cli.unwrap_or(false) {
+            self.notice = Some(
+                "arduino-cli no está instalado. Instálalo y ejecuta `arduino-cli core install esp32:esp32`."
+                    .into(),
+            );
+            return;
+        }
+        let port = if upload {
+            let port = self.cfg.serial_port.trim().to_string();
+            if port.is_empty() {
+                self.notice =
+                    Some("Selecciona el puerto serie en Enlace y conecta el ESP32 por USB.".into());
+                return;
+            }
+            Some(port)
+        } else {
+            None
+        };
+        if upload {
+            self.disconnect();
+        }
+        self.build_header = firmware::generate_header(&self.cfg);
+        self.build_log.clear();
+        self.header_dirty = false;
+        self.header_change_at = None;
+        self.push_build_log(if upload {
+            "Generando cabecera y compilando + flasheando…"
+        } else {
+            "Generando cabecera y compilando…"
+        });
+        self.build_started = now_secs();
+        self.build_phase = firmware::Phase::Compiling;
+        self.build_state = BuildState::Running;
+        self.build = Some(firmware::compile(self.cfg.clone(), port));
+    }
+
+    /// Pide cancelar la compilación en curso; el hilo mata a arduino-cli y
+    /// manda `Finished(Err(...))` en el siguiente sondeo (~100 ms).
+    fn cancel_firmware_build(&mut self) {
+        let Some(build) = &self.build else { return };
+        if build.cancelling() {
+            return;
+        }
+        build.cancel();
+        self.push_build_log("Cancelando el proceso de arduino-cli…");
+    }
+
+    fn firmware_card(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        theme::card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Firmware ESP32")
+                            .size(17.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Genera generated_config.h desde el inventario y compila con arduino-cli.",
+                        )
+                        .size(10.5)
+                        .color(p.text_muted),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let cancelling = self
+                        .build
+                        .as_ref()
+                        .is_some_and(firmware::BuildHandle::cancelling);
+                    let phase = self.build_phase;
+                    let (text, color) = match &self.build_state {
+                        BuildState::Idle if self.firmware_dirty => ("Cambios sin compilar", p.warn),
+                        BuildState::Idle => ("Sin cambios", p.text_faint),
+                        BuildState::Running if cancelling => ("Cancelando…", p.warn),
+                        BuildState::Running => (match phase {
+                            firmware::Phase::Compiling => "Compilando…",
+                            firmware::Phase::Uploading => "Flasheando…",
+                        }, p.primary()),
+                        BuildState::Ok(_) => ("Compilado", p.ok),
+                        BuildState::Failed(_) => ("Error", p.danger),
+                    };
+                    theme::pill(ui, p, text, Some(color));
+                });
+            });
+            ui.add_space(8.0);
+
+            for line in firmware::summary(&self.cfg) {
+                let color = if line.starts_with("Fuera:") || line.contains("sin pin") {
+                    p.warn
+                } else {
+                    p.text_muted
+                };
+                ui.label(RichText::new(line).size(10.5).color(color));
+            }
+            ui.add_space(6.0);
+
+            // Avisos no bloqueantes: strapping y sensores sin pin.
+            for line in firmware::warnings(&self.cfg) {
+                ui.label(
+                    RichText::new(format!("Aviso: {line}"))
+                        .size(10.0)
+                        .color(p.warn),
+                );
+            }
+
+            // «Compilado» cuenta las filas de la tabla: un sensor sin pin entra
+            // como GEN_PIN_NONE y no se lee, así que se dice explícitamente.
+            let sin_pin = self
+                .cfg
+                .sensors
+                .iter()
+                .filter(|kind| {
+                    !self.cfg.is_disabled(**kind)
+                        && !self
+                            .cfg
+                            .wiring_for(**kind)
+                            .is_some_and(|wiring| wiring.is_complete())
+                })
+                .count();
+            if sin_pin > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{sin_pin} sensor(es) sin pin no se leerán aunque la tabla los cuente: asígnales GPIO para compilarlos de verdad."
+                    ))
+                    .size(10.0)
+                    .color(p.warn),
+                );
+            }
+            ui.add_space(8.0);
+
+            let running = matches!(&self.build_state, BuildState::Running);
+            let cli_ok = self.arduino_cli.unwrap_or(false);
+            let has_port = !self.cfg.serial_port.trim().is_empty();
+            let validation = firmware::validate(&self.cfg);
+            let pins_ok = validation.is_ok();
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!running && cli_ok && pins_ok, |ui| {
+                    if theme::primary_button(ui, p, "Compilar firmware").clicked() {
+                        self.start_firmware_build(false);
+                    }
+                });
+                ui.add_enabled_ui(!running && cli_ok && pins_ok && has_port, |ui| {
+                    if theme::tonal_button(ui, p, "Compilar y flashear").clicked() {
+                        self.start_firmware_build(true);
+                    }
+                });
+                if running {
+                    let cancelling = self
+                        .build
+                        .as_ref()
+                        .is_some_and(firmware::BuildHandle::cancelling);
+                    if theme::danger_button(ui, p, "Cancelar").clicked() {
+                        self.cancel_firmware_build();
+                    }
+                    if cancelling {
+                        ui.label(
+                            RichText::new("Cancelando, esperando al proceso…")
+                                .size(10.0)
+                                .color(p.warn),
+                        );
+                    }
+                }
+                if theme::text_button(ui, p, "Ver cabecera").clicked() {
+                    self.build_log.clear();
+                    for line in firmware::generate_header(&self.cfg).lines() {
+                        self.push_build_log(line.to_string());
+                    }
+                }
+            });
+            if !cli_ok {
+                ui.label(
+                    RichText::new(
+                        "arduino-cli no está disponible. Instálalo y ejecuta `arduino-cli core install esp32:esp32`.",
+                    )
+                    .size(10.0)
+                    .color(p.warn),
+                );
+            } else if !has_port {
+                ui.label(
+                    RichText::new(
+                        "Para flashear, conecta el ESP32 por USB y selecciona el puerto en Enlace.",
+                    )
+                    .size(10.0)
+                    .color(p.text_muted),
+                );
+            }
+            if let Err(e) = &validation {
+                ui.label(
+                    RichText::new(format!("No se puede compilar: {e}"))
+                        .size(10.0)
+                        .color(p.danger),
+                );
+            }
+            ui.label(
+                RichText::new(
+                    "Los pines también se aplican en caliente con «Enviar al ESP32». Compila cuando cambies de tipo de sensor, quites un canal o quieras fijar los valores por defecto en el binario.",
+                )
+                .size(10.0)
+                .color(p.text_faint),
+            );
+
+            if let BuildState::Ok(path) = &self.build_state {
+                ui.label(
+                    RichText::new(format!("Binario: {path}"))
+                        .monospace()
+                        .size(9.5)
+                        .color(p.ok),
+                );
+            }
+            if let BuildState::Failed(err) = &self.build_state {
+                ui.label(RichText::new(err).size(10.0).color(p.danger));
+            }
+            if matches!(&self.build_state, BuildState::Running) {
+                let elapsed = now_secs().saturating_sub(self.build_started);
+                let cancelling = self
+                    .build
+                    .as_ref()
+                    .is_some_and(firmware::BuildHandle::cancelling);
+                let limit = match self.build_phase {
+                    firmware::Phase::Compiling => firmware::COMPILE_TIMEOUT,
+                    firmware::Phase::Uploading => firmware::UPLOAD_TIMEOUT,
+                };
+                let text = if cancelling {
+                    format!("Cancelando… {elapsed}s")
+                } else {
+                    format!(
+                        "{}… {elapsed}s · límite {} min",
+                        self.build_phase.label(),
+                        limit.as_secs() / 60
+                    )
+                };
+                ui.label(RichText::new(text).size(10.0).color(p.text_muted));
+            }
+
+            if !self.build_log.is_empty() {
+                ui.add_space(8.0);
+                theme::inset(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt("firmware-log")
+                        .max_height(180.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &self.build_log {
+                                ui.label(
+                                    RichText::new(line)
+                                        .monospace()
+                                        .size(9.5)
+                                        .color(p.text_muted),
+                                );
+                            }
+                        });
+                });
+            }
+        });
+    }
+
+    fn sensors_overview(&mut self, ui: &mut egui::Ui, p: &Palette) {
         theme::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1674,7 +2092,7 @@ impl App {
                 .show(ui, |ui| {
                     for (i, kind) in entries.iter().copied().enumerate() {
                         let status = self.sensor_status(kind);
-                        let value = self.sensor_value(kind, temps, hums, gas);
+                        let value = self.sensor_readout(kind);
                         let pins = self.cfg.sensor_pins(kind);
                         let texture = self.sensor_textures.get(&kind);
                         sensor_overview_tile(
@@ -1691,50 +2109,74 @@ impl App {
         });
     }
 
-    fn sensor_value(
-        &self,
-        kind: SensorKind,
-        temps: &[(u64, f32)],
-        hums: &[(u64, f32)],
-        gas: &[(u64, f32)],
-    ) -> String {
-        match self.sensor_status(kind) {
-            SensorStatus::Disabled => return "Desactivado por el usuario".into(),
-            SensorStatus::Fault => {
-                return match kind.channel() {
-                    Some(Channel::Climate) => "Falla: el DHT22 no respondió".into(),
-                    Some(Channel::Gas) => "Falla: sin lectura del MQ".into(),
-                    None => "Falla de lectura".into(),
-                }
-            }
-            SensorStatus::NeedsFirmware => return "No leído por el firmware actual".into(),
-            SensorStatus::Standby => return "En espera (un sensor por canal)".into(),
-            SensorStatus::Active => {}
+    /// ¿Entra este sensor en la tabla que compila el firmware? Queda fuera si
+    /// está desactivado, si pasa del límite o si le falta algún pin obligatorio.
+    fn is_compiled(&self, kind: SensorKind) -> bool {
+        is_sensor_compiled(&self.cfg, kind)
+    }
+
+    /// Motivo por el que el sensor no entra en la tabla.
+    fn not_compiled_reason(&self, kind: SensorKind) -> String {
+        if !self
+            .cfg
+            .wiring_for(kind)
+            .is_some_and(|wiring| wiring.is_complete())
+        {
+            return "Sin compilar: falta asignar un pin".into();
+        }
+        format!("Fuera del firmware (lee hasta {MAX_SENSORS} sensores)")
+    }
+
+    /// Última muestra que trae una lectura de este sensor. Se recorre hacia
+    /// atrás porque el firmware puede emitir mapas parciales por iteración.
+    fn latest_sample_for(&self, kind: SensorKind) -> Option<&Sample> {
+        let legacy_owner = kind
+            .channel()
+            .is_some_and(|channel| self.cfg.pin_owner(channel) == Some(kind));
+        self.readings.iter().rev().find(|sample| {
+            sample.has_sensor(kind)
+                || (legacy_owner && sample.reading.sensors.is_empty() && sample.has_legacy(kind))
+        })
+    }
+
+    /// ¿La última muestra del sensor llegó sin dato válido? Un `null` es un
+    /// fallo del sensor, nunca un cero.
+    fn sensor_fault(&self, kind: SensorKind) -> bool {
+        let Some(sample) = self.readings.back() else {
+            return false;
+        };
+        if sample.has_sensor(kind) {
+            return readout_fields(kind)
+                .iter()
+                .all(|(key, _)| sample.reading.sensor_value(kind.protocol_type(), key).is_none());
+        }
+        if !sample.reading.sensors.is_empty() {
+            // El firmware emite el objeto aditivo pero esta muestra no incluyó
+            // el sensor: aún no hay evidencia de fallo.
+            return false;
         }
         match kind.channel() {
-            Some(Channel::Climate) => {
-                let t = temps.last().map(|(_, v)| *v);
-                let h = hums.last().map(|(_, v)| *v);
-                match (t, h) {
-                    (Some(t), Some(h)) => format!("{t:.1} °C · {h:.1} %"),
-                    (Some(t), None) => format!("{t:.1} °C"),
-                    (None, Some(h)) => format!("{h:.1} %"),
-                    (None, None) => "Sin lectura".into(),
-                }
-            }
-            Some(Channel::Gas) => match gas.last() {
-                Some((_, v)) => {
-                    let do_txt = match self.readings.back().and_then(|s| s.mq_do) {
-                        Some(1) => "DO alto",
-                        Some(0) => "DO bajo",
-                        _ => "DO —",
-                    };
-                    format!("{v:.0} ADC · {do_txt}")
-                }
-                None => "Sin lectura".into(),
+            Some(Channel::Climate) => match sample.reading.dht_ok {
+                Some(ok) => !ok,
+                None => sample.reading.t.is_none() || sample.reading.h.is_none(),
             },
-            None => "—".into(),
+            Some(Channel::Gas) => sample.reading.mq_a0.is_none(),
+            None => false,
         }
+    }
+
+    /// Texto de la última lectura real del sensor, con «—» donde no hay dato.
+    fn sensor_readout(&self, kind: SensorKind) -> String {
+        match self.sensor_status(kind) {
+            SensorStatus::Disabled => return "Desactivado por el usuario".into(),
+            SensorStatus::NotCompiled => return self.not_compiled_reason(kind),
+            SensorStatus::Standby => return "En espera: todavía no hay muestras".into(),
+            SensorStatus::Active | SensorStatus::Fault => {}
+        }
+        let legacy_owner = kind
+            .channel()
+            .is_some_and(|channel| self.cfg.pin_owner(channel) == Some(kind));
+        format_sensor_readout(kind, self.latest_sample_for(kind), legacy_owner)
     }
 
     fn sensor_modal(&mut self, ctx: &egui::Context, p: Palette) {
@@ -1864,9 +2306,230 @@ impl App {
                     Ok(_) => self.notice = Some(format!("{} agregado al inventario", kind.name())),
                     Err(e) => self.notice = Some(e),
                 }
+                self.mark_firmware_dirty();
             }
         }
     }
+}
+
+/// Unidades con las que se pinta cada clave del objeto aditivo `sensors`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Readout {
+    Celsius,
+    Percent,
+    Hpa,
+    Adc,
+    Digital,
+    Motion,
+}
+
+impl Readout {
+    fn format(self, value: f64) -> String {
+        match self {
+            Readout::Celsius => format!("{value:.1} °C"),
+            Readout::Percent => format!("{value:.1} %"),
+            Readout::Hpa => format!("{value:.1} hPa"),
+            Readout::Adc => format!("{value:.0} ADC"),
+            Readout::Digital => {
+                if value >= 0.5 {
+                    "DO alto".into()
+                } else {
+                    "DO bajo".into()
+                }
+            }
+            Readout::Motion => {
+                if value >= 0.5 {
+                    "Movimiento".into()
+                } else {
+                    "Sin movimiento".into()
+                }
+            }
+        }
+    }
+}
+
+/// Claves del objeto `sensors` que se muestran por sensor, con su unidad.
+fn readout_fields(kind: SensorKind) -> &'static [(&'static str, Readout)] {
+    match kind {
+        SensorKind::Dht11 | SensorKind::Dht22 => {
+            &[("t", Readout::Celsius), ("h", Readout::Percent)]
+        }
+        SensorKind::Mq1
+        | SensorKind::Mq2
+        | SensorKind::Mq3
+        | SensorKind::Mq4
+        | SensorKind::Mq5
+        | SensorKind::Mq6
+        | SensorKind::Mq7
+        | SensorKind::Mq8
+        | SensorKind::Mq9
+        | SensorKind::Mq135 => &[("a0", Readout::Adc), ("do", Readout::Digital)],
+        SensorKind::Bmp280 => &[("t", Readout::Celsius), ("p", Readout::Hpa)],
+        SensorKind::Ldr | SensorKind::SoilMoisture => {
+            &[("percent", Readout::Percent), ("raw", Readout::Adc)]
+        }
+        SensorKind::Pir => &[("motion", Readout::Motion)],
+    }
+}
+
+/// Texto de la última lectura real de un sensor. Sin muestra, clave ausente o
+/// `null` (fallo del sensor) se pinta «—»: nunca se inventa un cero.
+fn format_sensor_readout(kind: SensorKind, sample: Option<&Sample>, legacy_owner: bool) -> String {
+    let Some(sample) = sample else {
+        return "—".into();
+    };
+    readout_fields(kind)
+        .iter()
+        .map(|(key, readout)| match sample.value_for(kind, key, legacy_owner) {
+            Some(value) => readout.format(value),
+            None => "—".into(),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// ¿Entra este sensor en la tabla que compila el firmware? Queda fuera si
+/// está desactivado, si pasa del límite o si le falta algún pin obligatorio.
+fn is_sensor_compiled(cfg: &Config, kind: SensorKind) -> bool {
+    if cfg.is_disabled(kind) || kind.support() != Support::Active {
+        return false;
+    }
+    if !cfg
+        .wiring_for(kind)
+        .is_some_and(|wiring| wiring.is_complete())
+    {
+        return false;
+    }
+    cfg.sensors
+        .iter()
+        .filter(|other| !cfg.is_disabled(**other) && other.support() == Support::Active)
+        .position(|other| *other == kind)
+        .is_some_and(|pos| pos < MAX_SENSORS)
+}
+
+/// GPIOs candidatos para un campo nuevo, de menos a más problemático.
+fn candidate_pins(kind: SensorKind, slot: WireField) -> Vec<u8> {
+    if is_adc_pin(kind, slot) {
+        (32..=39).collect()
+    } else {
+        vec![
+            4, 5, 13, 14, 16, 17, 18, 19, 21, 22, 23, 25, 26, 27, 32, 33, 34, 35, 36, 37, 38, 39,
+        ]
+    }
+}
+
+/// Primer GPIO libre para un campo; si no queda ninguno, el primero válido.
+fn free_pin(cfg: &Config, kind: SensorKind, slot: WireField) -> u8 {
+    let used = cfg.pins_in_use();
+    candidate_pins(kind, slot)
+        .into_iter()
+        .find(|pin| !used.iter().any(|(taken, _)| taken == pin))
+        .unwrap_or(if is_adc_pin(kind, slot) { 39 } else { 4 })
+}
+
+/// GPIO que el firmware rechaza de plano (flash SPI y strapping de tensión).
+fn pin_reserved(pin: u8) -> Option<&'static str> {
+    match pin {
+        6..=11 => Some("está cableado a la flash SPI interna"),
+        12 => Some("fija la tensión de la flash al arrancar (strapping)"),
+        _ => None,
+    }
+}
+
+/// Motivo por el que un GPIO repetido es un conflicto, o `None` si es único.
+fn pin_conflict(cfg: &Config, kind: SensorKind, pin: u8) -> Option<String> {
+    let mut same = 0usize;
+    let mut other = None;
+    for (used, owner) in cfg.pins_in_use() {
+        if used != pin {
+            continue;
+        }
+        if owner == kind {
+            same += 1;
+        } else if other.is_none() {
+            other = Some(owner);
+        }
+    }
+    if let Some(owner) = other {
+        return Some(format!(
+            "GPIO{pin} ya lo usa {}: cada sensor necesita su propio pin.",
+            owner.name()
+        ));
+    }
+    if same > 1 {
+        return Some(format!(
+            "GPIO{pin} está asignado a dos campos de {}.",
+            kind.name()
+        ));
+    }
+    None
+}
+
+/// Editor de los pines del sensor. Escribe con [`Config::set_pin`], así que los
+/// globales espejo quedan al día. Devuelve `true` si cambió algún pin.
+fn sensor_pin_editor(ui: &mut egui::Ui, p: &Palette, cfg: &mut Config, kind: SensorKind) -> bool {
+    let mut changed = false;
+    for slot in pins_of(kind) {
+        let slot = *slot;
+        field(ui, p, slot.label(), |ui| match cfg.pin(kind, slot) {
+            Some(pin) => {
+                let mut value = pin;
+                let range = if is_adc_pin(kind, slot) {
+                    32..=39
+                } else {
+                    0..=39
+                };
+                if ui
+                    .add_sized(
+                        [82.0, 26.0],
+                        egui::DragValue::new(&mut value).range(range).speed(0.1),
+                    )
+                    .changed()
+                {
+                    cfg.set_pin(kind, slot, Some(value));
+                    changed = true;
+                }
+                if theme::text_button(ui, p, "Quitar pin").clicked() {
+                    cfg.set_pin(kind, slot, None);
+                    changed = true;
+                }
+            }
+            None => {
+                if theme::tonal_button(ui, p, "Asignar pin").clicked() {
+                    let pin = free_pin(cfg, kind, slot);
+                    cfg.set_pin(kind, slot, Some(pin));
+                    changed = true;
+                }
+            }
+        });
+    }
+
+    let mut adc_hint = false;
+    for slot in pins_of(kind) {
+        let slot = *slot;
+        adc_hint |= is_adc_pin(kind, slot);
+        let Some(pin) = cfg.pin(kind, slot) else {
+            continue;
+        };
+        if let Some(reason) = pin_reserved(pin) {
+            ui.label(
+                RichText::new(format!("GPIO{pin} no sirve: {reason}."))
+                    .size(9.5)
+                    .color(p.danger),
+            );
+        }
+        if let Some(conflict) = pin_conflict(cfg, kind, pin) {
+            ui.label(RichText::new(conflict).size(9.5).color(p.warn));
+        }
+    }
+    if adc_hint {
+        ui.label(
+            RichText::new("ADC1: GPIO32–39 con Wi-Fi activo.")
+                .size(9.5)
+                .color(p.text_muted),
+        );
+    }
+    changed
 }
 
 fn sensor_config_tile(
@@ -1874,10 +2537,11 @@ fn sensor_config_tile(
     p: &Palette,
     kind: SensorKind,
     status: SensorStatus,
-    pins: &str,
     disabled: bool,
     texture: Option<&egui::TextureHandle>,
+    readout: &str,
     card_w: f32,
+    cfg: &mut Config,
 ) -> Option<SensorAction> {
     let mut action = None;
     egui::Frame::new()
@@ -1907,7 +2571,36 @@ fn sensor_config_tile(
                     });
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("Pines · {pins}")).size(10.5).color(p.text));
+                theme::overline(ui, p, "Pines GPIO");
+                if disabled {
+                    ui.label(
+                        RichText::new(cfg.sensor_pins(kind))
+                            .size(10.5)
+                            .color(p.text_muted),
+                    );
+                    ui.label(
+                        RichText::new("Desactivado: no entra en la tabla del firmware.")
+                            .size(9.5)
+                            .color(p.text_faint),
+                    );
+                } else {
+                    sensor_pin_editor(ui, p, cfg, kind);
+                }
+                if !cfg.wiring_for(kind).is_some_and(|wiring| wiring.is_complete()) {
+                    ui.label(
+                        RichText::new(
+                            "Sin pin: no entra en la tabla y no se podrá leer hasta cablearlo.",
+                        )
+                        .size(9.5)
+                        .color(p.warn),
+                    );
+                }
+                ui.add_space(3.0);
+                theme::overline(ui, p, "Última lectura");
+                ui.label(RichText::new(readout).size(11.0).color(p.text));
+                ui.add_space(4.0);
+                theme::overline(ui, p, "Notas de cableado");
+                ui.label(RichText::new(kind.note()).size(9.5).color(p.text_faint));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     theme::pill(ui, p, status.label(), Some(status.color(p)));
@@ -1921,13 +2614,6 @@ fn sensor_config_tile(
                         }
                     });
                 });
-                if kind.support() == Support::NeedsFirmware {
-                    ui.label(
-                        RichText::new("El firmware aún no lo lee")
-                            .size(9.5)
-                            .color(p.warn),
-                    );
-                }
             });
         });
     action
@@ -2032,13 +2718,14 @@ fn sensor_catalog_card(
                 });
                 ui.add_space(5.0);
                 ui.label(RichText::new(kind.note()).size(9.5).color(p.text_faint));
+                ui.label(
+                    RichText::new(kind.support().note())
+                        .size(9.0)
+                        .color(p.text_faint),
+                );
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
-                    let color = match kind.support() {
-                        Support::Active => p.ok,
-                        Support::NeedsFirmware => p.warn,
-                    };
-                    theme::pill(ui, p, kind.support().label(), Some(color));
+                    theme::pill(ui, p, kind.support().label(), Some(p.ok));
                     if owned {
                         theme::pill(ui, p, "Agregado", Some(p.ok));
                     } else if theme::tonal_button(ui, p, "Agregar").clicked() {
@@ -2545,21 +3232,22 @@ impl App {
                                         .color(p.text_muted),
                                 );
                                 ui.label(
-                                    RichText::new(fmt_opt(s.t, 1))
+                                    RichText::new(fmt_opt(s.reading.t, 1))
                                         .monospace()
                                         .size(11.0)
                                         .color(p.text),
                                 );
                                 ui.label(
-                                    RichText::new(fmt_opt(s.h, 1))
+                                    RichText::new(fmt_opt(s.reading.h, 1))
                                         .monospace()
                                         .size(11.0)
                                         .color(p.text),
                                 );
                                 ui.label(
                                     RichText::new(
-                                        s.mq_a0
-                                            .map(|v| v.to_string())
+                                        s.reading
+                                            .mq_a0
+                                            .map(|v| (v.round() as u16).to_string())
                                             .unwrap_or_else(|| "—".into()),
                                     )
                                     .monospace()
@@ -2568,7 +3256,8 @@ impl App {
                                 );
                                 ui.label(
                                     RichText::new(
-                                        s.mq_do
+                                        s.reading
+                                            .mq_do
                                             .map(|v| v.to_string())
                                             .unwrap_or_else(|| "—".into()),
                                     )
@@ -2682,6 +3371,56 @@ fn redact_wifi_pass(payload: &str) -> String {
     }
 }
 
+/// Añade una línea al registro de compilación con tope de 400 entradas.
+fn push_build_line(log: &mut VecDeque<String>, line: impl Into<String>) {
+    log.push_back(line.into());
+    while log.len() > 400 {
+        log.pop_front();
+    }
+}
+
+/// Aplica un evento de la compilación al estado de la card.
+/// Devuelve `true` cuando el build terminó (éxito o error).
+fn apply_build_event(
+    state: &mut BuildState,
+    phase: &mut firmware::Phase,
+    log: &mut VecDeque<String>,
+    event: firmware::BuildEvent,
+) -> bool {
+    match event {
+        firmware::BuildEvent::Line(line) => {
+            push_build_line(log, line);
+            false
+        }
+        firmware::BuildEvent::Phase(next) => {
+            *phase = next;
+            push_build_line(log, format!("— {} —", next.label()));
+            false
+        }
+        firmware::BuildEvent::Finished(Ok(path)) => {
+            push_build_line(log, format!("Binario: {}", path.display()));
+            *state = BuildState::Ok(path.display().to_string());
+            true
+        }
+        firmware::BuildEvent::Finished(Err(e)) => {
+            push_build_line(log, format!("Error: {e}"));
+            *state = BuildState::Failed(e);
+            true
+        }
+    }
+}
+
+/// El canal se cerró sin `Finished` (p. ej. el hilo murió): la card no puede
+/// quedarse en `Running`, porque eso deshabilita los botones para siempre.
+fn build_closed_without_result(state: &mut BuildState, log: &mut VecDeque<String>) {
+    if !matches!(state, BuildState::Running) {
+        return;
+    }
+    let msg = "El proceso de compilación terminó sin resultado. Vuelve a intentarlo; si se repite, ejecuta arduino-cli desde la terminal para ver el error.";
+    push_build_line(log, format!("Error: {msg}"));
+    *state = BuildState::Failed(msg.to_string());
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2705,4 +3444,202 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// Vacía el canal como lo hace `poll_firmware_build`, sin levantar egui.
+    fn drenar(
+        rx: &Receiver<firmware::BuildEvent>,
+        state: &mut BuildState,
+        phase: &mut firmware::Phase,
+        log: &mut VecDeque<String>,
+    ) -> bool {
+        loop {
+            match rx.try_recv() {
+                Ok(event) => {
+                    if apply_build_event(state, phase, log, event) {
+                        return true;
+                    }
+                }
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => {
+                    build_closed_without_result(state, log);
+                    return true;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn canal_cerrado_sin_finished_pasa_a_failed() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(tx); // el hilo murió sin mandar Finished
+        let mut state = BuildState::Running;
+        let mut phase = firmware::Phase::Compiling;
+        let mut log = VecDeque::new();
+
+        assert!(drenar(&rx, &mut state, &mut phase, &mut log));
+        assert!(
+            matches!(state, BuildState::Failed(_)),
+            "no puede quedarse en Running: los botones quedarían muertos"
+        );
+        assert!(
+            log.iter().any(|line| line.contains("sin resultado")),
+            "falta el mensaje para el usuario: {log:?}"
+        );
+    }
+
+    #[test]
+    fn finished_tiene_prioridad_sobre_la_desconexion() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(firmware::BuildEvent::Line("Sketch uses 1 byte".into()))
+            .unwrap();
+        tx.send(firmware::BuildEvent::Finished(Ok(PathBuf::from(
+            "/tmp/firmware/sensornode.ino.bin",
+        ))))
+        .unwrap();
+        drop(tx);
+        let mut state = BuildState::Running;
+        let mut phase = firmware::Phase::Compiling;
+        let mut log = VecDeque::new();
+
+        assert!(drenar(&rx, &mut state, &mut phase, &mut log));
+        assert!(
+            matches!(state, BuildState::Ok(_)),
+            "el resultado real no debe pisarse con el aviso de desconexión"
+        );
+    }
+
+    #[test]
+    fn la_fase_de_flasheo_se_refleja_en_el_estado() {
+        let mut state = BuildState::Running;
+        let mut phase = firmware::Phase::Compiling;
+        let mut log = VecDeque::new();
+        let finished = apply_build_event(
+            &mut state,
+            &mut phase,
+            &mut log,
+            firmware::BuildEvent::Phase(firmware::Phase::Uploading),
+        );
+        assert!(!finished, "un cambio de fase no termina el build");
+        assert_eq!(phase, firmware::Phase::Uploading);
+        assert!(log.iter().any(|line| line.contains("Flasheando")));
+    }
+
+    #[test]
+    fn el_error_del_proceso_deja_el_estado_en_failed() {
+        let mut state = BuildState::Running;
+        let mut phase = firmware::Phase::Compiling;
+        let mut log = VecDeque::new();
+        assert!(apply_build_event(
+            &mut state,
+            &mut phase,
+            &mut log,
+            firmware::BuildEvent::Finished(Err("arduino-cli terminó con exit status: 1".into())),
+        ));
+        match state {
+            BuildState::Failed(msg) => assert!(msg.contains("exit status: 1")),
+            _ => panic!("el estado debía ser Failed"),
+        }
+    }
+
+    /// Muestra real del firmware multisensor, parseada con el parser de verdad.
+    fn muestra(line: &str) -> Sample {
+        Sample {
+            ts: 0,
+            reading: serde_json::from_str::<serial::Reading>(line).expect("línea JSON válida"),
+        }
+    }
+
+    #[test]
+    fn la_lectura_por_sensor_usa_su_unidad() {
+        let s = muestra(
+            r#"{"t":24.5,"h":60.1,"sensors":{"dht22":{"t":24.5,"h":60.1},
+                "bmp280":{"t":23.9,"p":1013.2},"ldr":{"raw":2048,"percent":50.0},
+                "pir":{"motion":false},"mq2":{"a0":1234,"do":1}}}"#,
+        );
+        assert_eq!(
+            format_sensor_readout(SensorKind::Dht22, Some(&s), false),
+            "24.5 °C · 60.1 %"
+        );
+        assert_eq!(
+            format_sensor_readout(SensorKind::Bmp280, Some(&s), false),
+            "23.9 °C · 1013.2 hPa"
+        );
+        assert_eq!(
+            format_sensor_readout(SensorKind::Ldr, Some(&s), false),
+            "50.0 % · 2048 ADC"
+        );
+        assert_eq!(
+            format_sensor_readout(SensorKind::Mq2, Some(&s), false),
+            "1234 ADC · DO alto"
+        );
+        assert_eq!(
+            format_sensor_readout(SensorKind::Pir, Some(&s), false),
+            "Sin movimiento"
+        );
+    }
+
+    #[test]
+    fn un_sensor_sin_dato_pinta_guion_y_nunca_cero() {
+        let s = muestra(
+            r#"{"sensors":{"dht22":{"t":null,"h":60.1},"bmp280":{"t":null,"p":null}}}"#,
+        );
+        assert_eq!(
+            format_sensor_readout(SensorKind::Dht22, Some(&s), false),
+            "— · 60.1 %"
+        );
+        assert_eq!(
+            format_sensor_readout(SensorKind::Bmp280, Some(&s), false),
+            "— · —"
+        );
+        // Sensor ausente del mapa y falta de muestras: «—», nunca 0.
+        assert_eq!(
+            format_sensor_readout(SensorKind::Ldr, Some(&s), false),
+            "— · —"
+        );
+        assert_eq!(format_sensor_readout(SensorKind::Ldr, None, false), "—");
+    }
+
+    #[test]
+    fn el_noveno_sensor_no_entra_en_la_tabla() {
+        let mut cfg = Config::default();
+        // Ocho caben; el noveno se queda fuera por MAX_SENSORS.
+        let extra = [
+            (SensorKind::Dht11, 13, None),
+            (SensorKind::Mq1, 32, Some(26)),
+            (SensorKind::Mq3, 33, Some(27)),
+            (SensorKind::Mq4, 35, Some(14)),
+            (SensorKind::Mq5, 36, Some(16)),
+            (SensorKind::Mq6, 37, Some(17)),
+            (SensorKind::Mq7, 38, Some(18)),
+        ];
+        for (kind, data, digital) in extra {
+            assert!(cfg.add_sensor(kind));
+            cfg.set_pin(kind, WireField::Data, Some(data));
+            if let Some(pin) = digital {
+                cfg.set_pin(kind, WireField::Digital, Some(pin));
+            }
+        }
+        assert_eq!(cfg.sensors.len(), 9);
+        assert!(is_sensor_compiled(&cfg, SensorKind::Mq6));
+        assert!(
+            !is_sensor_compiled(&cfg, SensorKind::Mq7),
+            "el noveno no cabe: el firmware lee hasta {MAX_SENSORS}"
+        );
+
+        // Sin pin obligatorio tampoco compila, aunque quepa en el límite.
+        cfg.set_pin(SensorKind::Mq6, WireField::Digital, None);
+        assert!(is_sensor_compiled(&cfg, SensorKind::Mq6));
+        cfg.set_pin(SensorKind::Mq6, WireField::Data, None);
+        assert!(!is_sensor_compiled(&cfg, SensorKind::Mq6));
+
+        // Desactivado queda fuera siempre.
+        cfg.toggle_sensor(SensorKind::Dht22);
+        assert!(!is_sensor_compiled(&cfg, SensorKind::Dht22));
+    }
 }

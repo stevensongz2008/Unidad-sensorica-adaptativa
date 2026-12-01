@@ -2,9 +2,9 @@
 //!
 //! El catálogo es independiente del protocolo: la app lo usa para mostrar
 //! fichas con imagen y para llevar un inventario de sensores declarados.
-//! Solo los canales que el firmware actual lee de verdad se marcan como
-//! [`Support::Active`]; el resto se muestra como «Requiere firmware» para no
-//! prometer lecturas que hoy no existen.
+//! Desde el firmware v0.3 los 16 tipos tienen driver en `GEN_SENSOR_TABLE`, así
+//! que todos son [`Support::Active`]; lo que decide si se leen es tener pin
+//! asignado y caber en el límite de sensores, no el modelo.
 //!
 //! Las imágenes viven en `assets/sensors/*.png` (originales, CC0) y se
 //! embeben en el binario. `scripts/generate-sensor-icons.py` las regenera.
@@ -41,19 +41,29 @@ impl Family {
 }
 
 /// Grado de soporte real que hoy tiene el firmware.
+///
+/// El firmware v0.3 incluye un driver por tipo, pero **compila sin haberse
+/// flasheado ni probado con hardware**: [`Support::Active`] no es una promesa
+/// de lectura verificada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Support {
-    /// El firmware actual ya entrega estos datos.
+    /// Driver incluido en la tabla del firmware v0.3 (sin verificar en hardware).
     Active,
-    /// Se puede cablear, pero requiere cambiar el firmware para leerlo.
-    NeedsFirmware,
 }
 
 impl Support {
     pub fn label(self) -> &'static str {
         match self {
             Support::Active => "Compatible",
-            Support::NeedsFirmware => "Requiere firmware",
+        }
+    }
+
+    /// Matiz de honestidad que acompaña al estado en el catálogo.
+    pub fn note(self) -> &'static str {
+        match self {
+            Support::Active => {
+                "Driver en la tabla del firmware v0.3; compila, pero no se ha probado con hardware."
+            }
         }
     }
 }
@@ -167,24 +177,11 @@ impl SensorKind {
         }
     }
 
+    /// Todos los tipos del catálogo tienen driver en el firmware v0.3
+    /// (`firmware/sensornode/sensors.cpp`). Que se lean depende del cableado:
+    /// sin pin entran en la tabla como `GEN_PIN_NONE` y no se leen.
     pub fn support(self) -> Support {
-        match self {
-            // El firmware instancia DHT22; el DHT11 usa otro modelo de librería.
-            SensorKind::Dht11 => Support::NeedsFirmware,
-            SensorKind::Dht22 => Support::Active,
-            // Todos los MQ comparten el mismo canal analógico A0 + DO.
-            SensorKind::Mq1
-            | SensorKind::Mq2
-            | SensorKind::Mq3
-            | SensorKind::Mq4
-            | SensorKind::Mq5
-            | SensorKind::Mq6
-            | SensorKind::Mq7
-            | SensorKind::Mq8
-            | SensorKind::Mq9
-            | SensorKind::Mq135 => Support::Active,
-            _ => Support::NeedsFirmware,
-        }
+        Support::Active
     }
 
     pub fn interface(self) -> &'static str {
@@ -239,25 +236,73 @@ impl SensorKind {
     pub fn note(self) -> &'static str {
         match self {
             SensorKind::Dht11 => {
-                "El firmware actual crea un DHT22; para DHT11 hay que cambiar sensors.cpp."
+                "DATA con pull-up de 4.7 kΩ a 3V3. La pestaña Firmware puede compilar este modelo (DHT11)."
             }
-            SensorKind::Dht22 => "Pull-up de 4.7 kΩ en DATA. Mínimo 2 s entre lecturas.",
-            SensorKind::Mq1
-            | SensorKind::Mq2
-            | SensorKind::Mq3
-            | SensorKind::Mq4
-            | SensorKind::Mq5
-            | SensorKind::Mq6
-            | SensorKind::Mq7
-            | SensorKind::Mq8
-            | SensorKind::Mq9
-            | SensorKind::Mq135 => {
-                "A0 a GPIO32–39 con divisor si el módulo va a 5 V. Burn-in de 24–48 h."
+            SensorKind::Dht22 => "DATA con pull-up de 4.7 kΩ a 3V3. Mínimo 2 s entre lecturas.",
+            SensorKind::Mq1 => {
+                "Calienta 24–48 h. A0 a ADC1 (GPIO32–39) con divisor si el módulo va a 5 V; DO se ajusta con el potenciómetro."
             }
-            SensorKind::Bmp280 => "I2C en GPIO21/22. Aún no implementado en el firmware.",
-            SensorKind::Ldr => "Divisor resistivo a una entrada analógica ADC1.",
-            SensorKind::SoilMoisture => "Dos electrodos; se corroe si se alimenta siempre.",
-            SensorKind::Pir => "Salida digital 3.3 V; requiere GPIO de entrada libre.",
+            SensorKind::Mq2 => {
+                "Humo/GLP: calienta 24–48 h. A0 a ADC1 con divisor a 5 V; DO con el potenciómetro."
+            }
+            SensorKind::Mq3 => {
+                "Alcohol: calienta 24–48 h y calibra con etanol. A0 a ADC1 con divisor a 5 V."
+            }
+            SensorKind::Mq4 => {
+                "Metano: calienta 24–48 h. A0 a ADC1 con divisor a 5 V; DO con el potenciómetro."
+            }
+            SensorKind::Mq5 => {
+                "GLP/gas natural: calienta 24–48 h. A0 a ADC1 con divisor a 5 V."
+            }
+            SensorKind::Mq6 => {
+                "GLP/butano: calienta 24–48 h. A0 a ADC1 con divisor a 5 V."
+            }
+            SensorKind::Mq7 => {
+                "CO: ciclo de calentamiento 5 V/1.4 V; no lo alimentes desde 3V3. A0 a ADC1 con divisor."
+            }
+            SensorKind::Mq8 => {
+                "Hidrógeno: calienta 24–48 h. A0 a ADC1 con divisor a 5 V."
+            }
+            SensorKind::Mq9 => {
+                "CO/GLP: calienta 24–48 h. A0 a ADC1 con divisor a 5 V."
+            }
+            SensorKind::Mq135 => {
+                "Calidad de aire: calienta 24–48 h. A0 a ADC1 con divisor a 5 V."
+            }
+            SensorKind::Bmp280 => {
+                "I2C en GPIO21 (SDA) / GPIO22 (SCL) a 3.3 V; el firmware v0.3 trae un driver I2C propio."
+            }
+            SensorKind::Ldr => {
+                "Divisor con resistencia fija a 3.3 V y entrada ADC1; no admite 5 V en el GPIO."
+            }
+            SensorKind::SoilMoisture => {
+                "Dos electrodos; aliméntalo solo al medir para reducir corrosión; salida analógica a ADC1."
+            }
+            SensorKind::Pir => {
+                "VCC 5 V, salida digital 3.3 V a un GPIO libre; ajusta sensibilidad y tiempo con los potenciómetros."
+            }
+        }
+    }
+
+    /// Identificador estable para el firmware y el JSON.
+    pub fn protocol_type(self) -> &'static str {
+        match self {
+            SensorKind::Dht11 => "dht11",
+            SensorKind::Dht22 => "dht22",
+            SensorKind::Mq1 => "mq1",
+            SensorKind::Mq2 => "mq2",
+            SensorKind::Mq3 => "mq3",
+            SensorKind::Mq4 => "mq4",
+            SensorKind::Mq5 => "mq5",
+            SensorKind::Mq6 => "mq6",
+            SensorKind::Mq7 => "mq7",
+            SensorKind::Mq8 => "mq8",
+            SensorKind::Mq9 => "mq9",
+            SensorKind::Mq135 => "mq135",
+            SensorKind::Bmp280 => "bmp280",
+            SensorKind::Ldr => "ldr",
+            SensorKind::SoilMoisture => "soil",
+            SensorKind::Pir => "pir",
         }
     }
 
@@ -362,13 +407,25 @@ mod tests {
     }
 
     #[test]
-    fn dht22_y_mq_son_los_unicos_canales_activos() {
+    fn todos_los_tipos_tienen_driver_en_el_firmware_v0_3() {
+        for kind in SensorKind::ALL {
+            assert_eq!(
+                kind.support(),
+                Support::Active,
+                "{} se quedó fuera del firmware",
+                kind.name()
+            );
+        }
         assert_eq!(SensorKind::Dht22.channel(), Some(Channel::Climate));
-        assert_eq!(SensorKind::Dht22.support(), Support::Active);
-        assert_eq!(SensorKind::Dht11.support(), Support::NeedsFirmware);
         assert_eq!(SensorKind::Mq2.channel(), Some(Channel::Gas));
-        assert_eq!(SensorKind::Mq135.support(), Support::Active);
         assert_eq!(SensorKind::Bmp280.channel(), None);
+    }
+
+    #[test]
+    fn el_soporte_no_promete_verificacion_en_hardware() {
+        let note = Support::Active.note().to_lowercase();
+        assert!(note.contains("no se ha probado"), "{note}");
+        assert!(!Support::Active.label().to_lowercase().contains("verificado"));
     }
 
     #[test]
@@ -386,6 +443,34 @@ mod tests {
                 image::load_from_memory(kind.png_bytes()).expect("PNG de sensor embebido");
             assert_eq!(image.width(), 256, "{}", kind.name());
             assert_eq!(image.height(), 256, "{}", kind.name());
+        }
+    }
+
+    #[test]
+    fn todos_los_sensores_tienen_nota_de_cableado() {
+        for kind in SensorKind::ALL {
+            assert!(
+                !kind.note().trim().is_empty(),
+                "{} no tiene nota de cableado",
+                kind.name()
+            );
+        }
+        assert!(SensorKind::Mq3.note().to_lowercase().contains("alcohol"));
+        assert!(SensorKind::Mq7.note().to_lowercase().contains("co"));
+        assert!(SensorKind::Bmp280.note().to_lowercase().contains("i2c"));
+    }
+
+    #[test]
+    fn los_tipos_de_protocolo_son_unicos() {
+        for (i, kind) in SensorKind::ALL.iter().enumerate() {
+            assert!(!kind.protocol_type().is_empty(), "{}", kind.name());
+            assert!(
+                SensorKind::ALL[..i]
+                    .iter()
+                    .all(|other| other.protocol_type() != kind.protocol_type()),
+                "{} repite protocol_type",
+                kind.name()
+            );
         }
     }
 }

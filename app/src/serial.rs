@@ -1,6 +1,7 @@
 //! Enlace serie con el ESP32: lectura de líneas JSON y envío de comandos.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
@@ -16,6 +17,35 @@ where
         Some(serde_json::Value::Bool(b)) => Some(b),
         Some(serde_json::Value::Number(n)) => Some(n.as_i64().unwrap_or(0) != 0),
         _ => None,
+    })
+}
+
+/// Mapa `osc` (índice por `protocol_type()`, p. ej. `dht22`, `bmp280`) → objeto crudo
+/// del sensor tal como lo emite el firmware.
+///
+/// Se guarda como `serde_json::Value` y no como `struct { t: Option<f64>, ... }` por tres
+/// razones: (a) el campo es **aditivo**, un tipo cerrado convertiría cualquier clave o
+/// tipo nuevo (p. ej. `motion` como bool) en un error de parseo que tiraría la lectura
+/// entera; (b) `null` debe seguir siendo distinguible de `0` para la regla de honestidad,
+/// cosa que `Option<f64>` sostiene pero que se rompe en cuanto el valor no es numérico;
+/// (c) `BTreeMap` (≤8 sensores) es determinista y no arrastra el hasher aleatorio de
+/// `HashMap`, así que el orden es estable al depurar. La conversión a número, con `null`
+/// fuera, la hace [`Reading::sensor_value`].
+pub type SensorMap = BTreeMap<String, serde_json::Value>;
+
+/// Deserializa `sensors` sin poder fallar: ausente, `null`, array o cualquier cosa que no
+/// sea un objeto JSON produce un mapa vacío. Un subvalor que no sea objeto se descarta.
+fn de_sensors<'de, D>(deserializer: D) -> Result<SensorMap, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match raw {
+        Some(serde_json::Value::Object(map)) => map
+            .into_iter()
+            .filter(|(_, value)| value.is_object())
+            .collect(),
+        _ => SensorMap::new(),
     })
 }
 
@@ -40,6 +70,26 @@ pub struct Reading {
     /// Reporte explícito del firmware; la API lo entrega como 0/1.
     #[serde(default, alias = "dhtOk", deserialize_with = "de_opt_bool")]
     pub dht_ok: Option<bool>,
+    /// Extensión aditiva del firmware multisensor: `{"bmp280":{"t":23.9,"p":1013.2}, ...}`.
+    /// Nunca hace fallar el parseo; ver [`SensorMap`] y [`Reading::sensor_value`].
+    #[serde(default, deserialize_with = "de_sensors")]
+    pub sensors: SensorMap,
+}
+
+impl Reading {
+    /// Lectura numérica de un sensor del objeto aditivo `sensors`.
+    ///
+    /// Devuelve `None` si el sensor o la clave no existen, si el valor es `null` (lectura
+    /// fallida, regla de honestidad: **nunca se convierte en 0**) o si no es convertible a
+    /// número. Los booleanos se aceptan como 1.0/0.0 porque `false` es una lectura válida
+    /// (p. ej. `pir.motion`), no un dato ausente.
+    pub fn sensor_value(&self, kind: &str, key: &str) -> Option<f64> {
+        match self.sensors.get(kind)?.get(key)? {
+            serde_json::Value::Number(n) => n.as_f64(),
+            serde_json::Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+            _ => None,
+        }
+    }
 }
 
 pub enum Event {
@@ -254,6 +304,7 @@ mod tests {
         assert_eq!(r.h, Some(58.2));
         assert_eq!(r.mq_do, Some(1));
         assert_eq!(r.dht_ok, Some(true));
+        assert!(r.sensors.is_empty());
 
         let faulty = r#"{"t":null,"h":null,"mq_a0":1380,"mq_do":1,"mq_mv":1112,"mq_rs":null,"dht_ok":false,"seq":43,"up":215}"#;
         let r: Reading = serde_json::from_str(faulty).unwrap();
@@ -271,5 +322,66 @@ mod tests {
         assert_eq!(r.dht_ok, Some(false));
         let r: Reading = serde_json::from_str(r#"{"mq_a0":500}"#).unwrap();
         assert_eq!(r.dht_ok, None);
+    }
+
+    /// Contrato aditivo completo: legacy intacto y cuatro drivers legibles por sensor.
+    #[test]
+    fn parsea_objeto_aditivo_de_sensores() {
+        let line = r#"{"t":24.5,"h":60.1,"mq_a0":1234,"mq_do":0,"mq_mv":812,"mq_rs":51234,"dht_ok":true,
+            "sensors":{"dht22":{"t":24.5,"h":60.1},
+                       "mq2":{"a0":1234,"do":0,"mv":812,"rs":51234},
+                       "bmp280":{"t":23.9,"p":1013.2},
+                       "ldr":{"raw":2048,"percent":50.0}},
+            "seq":42,"up":210}"#;
+        let r: Reading = serde_json::from_str(line).unwrap();
+        // Legacy sin cambios.
+        assert_eq!(r.t, Some(24.5));
+        assert_eq!(r.h, Some(60.1));
+        assert_eq!(r.mq_a0, Some(1234.0));
+        assert_eq!(r.mq_do, Some(0));
+        assert_eq!(r.dht_ok, Some(true));
+        assert_eq!(r.seq, Some(42));
+        // Cuatro drivers presentes.
+        assert_eq!(r.sensors.len(), 4);
+        assert_eq!(r.sensor_value("dht22", "t"), Some(24.5));
+        assert_eq!(r.sensor_value("mq2", "a0"), Some(1234.0));
+        assert_eq!(r.sensor_value("mq2", "do"), Some(0.0));
+        // Valores propios de sensores nuevos.
+        assert_eq!(r.sensor_value("bmp280", "p"), Some(1013.2));
+        assert_eq!(r.sensor_value("ldr", "percent"), Some(50.0));
+        assert_eq!(r.sensor_value("ldr", "raw"), Some(2048.0));
+        // Clave o sensor inexistente ⇒ None, no 0.
+        assert_eq!(r.sensor_value("bmp280", "raw"), None);
+        assert_eq!(r.sensor_value("soil", "raw"), None);
+    }
+
+    /// Regla de honestidad: `null` dentro del subobjeto no se vuelve `0`.
+    #[test]
+    fn sensors_con_null_no_produce_ceros() {
+        let line = r#"{"t":24.5,"h":60.1,"sensors":{"bmp280":{"t":null,"p":null}}}"#;
+        let r: Reading = serde_json::from_str(line).unwrap();
+        assert_eq!(r.sensor_value("bmp280", "t"), None);
+        assert_eq!(r.sensor_value("bmp280", "p"), None);
+        // La lectura legacy sigue siendo válida.
+        assert_eq!(r.t, Some(24.5));
+        assert_eq!(r.h, Some(60.1));
+    }
+
+    /// `sensors` ausente, `null` o con forma inesperada no rompe el parseo.
+    #[test]
+    fn sensors_malformado_no_rompe_la_lectura() {
+        for line in [
+            r#"{"mq_a0":900}"#,
+            r#"{"mq_a0":900,"sensors":null}"#,
+            r#"{"mq_a0":900,"sensors":"nope"}"#,
+            r#"{"mq_a0":900,"sensors":[1,2,3]}"#,
+            r#"{"mq_a0":900,"sensors":{"bmp280":null,"ldr":7}}"#,
+        ] {
+            let r: Reading = serde_json::from_str(line).unwrap_or_else(|e| {
+                panic!("no debe fallar por `sensors` ({line}): {e}");
+            });
+            assert_eq!(r.mq_a0, Some(900.0), "{line}");
+            assert!(r.sensors.is_empty(), "{line}");
+        }
     }
 }

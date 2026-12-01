@@ -571,6 +571,7 @@ pub fn pill(ui: &mut Ui, p: &Palette, text: &str, dot: Option<Color32>) -> Respo
 pub enum Icon {
     Dashboard,
     Sliders,
+    Chip,
     Link,
     Servers,
     Table,
@@ -618,6 +619,28 @@ pub fn paint_icon_on(painter: &egui::Painter, rect: Rect, icon: Icon, color: Col
                 let k = [(-0.4f32), 0.35, (-0.05)][i];
                 painter.circle_filled(Pos2::new(c.x + k * r, y), w * 1.9, color);
             }
+        }
+        Icon::Chip => {
+            let body = Rect::from_center_size(c, Vec2::new(r * 1.30, r * 1.10));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            for i in 0..3 {
+                let y = c.y + (i as f32 - 1.0) * r * 0.35;
+                painter.line_segment(
+                    [
+                        Pos2::new(body.left() - r * 0.28, y),
+                        Pos2::new(body.left(), y),
+                    ],
+                    Stroke::new(w * 0.75, color),
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(body.right(), y),
+                        Pos2::new(body.right() + r * 0.28, y),
+                    ],
+                    Stroke::new(w * 0.75, color),
+                );
+            }
+            painter.circle_filled(c, w * 0.8, color);
         }
         Icon::Link => {
             painter.circle_stroke(
