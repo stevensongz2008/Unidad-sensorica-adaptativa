@@ -49,7 +49,7 @@ Todo lo marcado ✅ está implementado y probado en la medida indicada; lo marca
 Interfaz de escritorio con tema claro/oscuro, cinco secciones:
 
 - **Panel** — dashboard con tarjetas KPI (temperatura, humedad, gas, muestras), gráfico de tendencia con selector de métrica, anillos de estado actual, estado del enlace y últimas muestras.
-- **Configuración** — pines GPIO del DHT22, MQ A0 y MQ DO, intervalo de muestreo, envío de la configuración al ESP32.
+- **Configuración** — inventario de sensores con imagen, **pines GPIO por sensor**, notas de cableado e intervalo de muestreo. Incluye una card **Firmware** que genera `generated_config.h` desde el inventario y compila/flashea el ESP32 con `arduino-cli`.
 - **Enlace** — tres modos reales:
   - **Cable**: puerto serie del ESP32 (lectura y comandos).
   - **Bluetooth LE**: busca el dispositivo por nombre (NUS), reensambla el JSON troceado y permite comandos.
@@ -72,6 +72,15 @@ completo (serie, BLE y Wi-Fi) está en
 
 El cliente BLE usa `btleplug`; en Linux necesita D-Bus/BlueZ y `libdbus-1-dev` para
 compilar (ver requisitos). La contraseña Wi-Fi se redacta en el registro de la app.
+
+La card **Firmware** requiere `arduino-cli` y el core `esp32:esp32`
+(`arduino-cli core install esp32:esp32`). Flashear usa el puerto serie y necesita
+permisos `uucp` (Arch) o `dialout` (Debian/Ubuntu). El firmware compila **todo el
+inventario hasta 8 sensores**: DHT11/DHT22, cualquier MQ-x, BMP280, LDR, sensor de suelo
+y PIR. Un sensor entra en la tabla solo si tiene driver **y** pin asignado; el resto se
+lista con su motivo. Los tipos están fijados en el binario (cambiarlos exige recompilar);
+los pines y el intervalo se aplican en caliente con «Enviar al ESP32». El firmware
+**compila pero nunca se ha flasheado ni probado en hardware**.
 
 ### Compilar y ejecutar
 
