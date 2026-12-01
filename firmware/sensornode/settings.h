@@ -2,12 +2,17 @@
 #pragma once
 #include <Arduino.h>
 
+#include "generated_config.h"
+
 #define FW_VERSION "0.2.0"
 
-// Valores por defecto — deben coincidir con la app (app/src/config.rs).
-#define DEF_DHT_PIN 4
-#define DEF_MQ_A0_PIN 34
-#define DEF_MQ_DO_PIN 25
+// Valores por defecto — la app los genera en generated_config.h y los envía
+// también en caliente con el comando `config`. Si el canal no está compilado o
+// la fila no tiene pin, el macro vale GEN_PIN_NONE (0xFF): significa «no
+// cableado» y settings::validate lo ignora en vez de rechazar la configuración.
+#define DEF_DHT_PIN GEN_CLIMATE_PIN
+#define DEF_MQ_A0_PIN GEN_GAS_A0
+#define DEF_MQ_DO_PIN GEN_GAS_DO
 #define DEF_INTERVAL_MS 5000
 #define DEF_RL_OHM 10000
 #define DEF_VCC_MV 5000

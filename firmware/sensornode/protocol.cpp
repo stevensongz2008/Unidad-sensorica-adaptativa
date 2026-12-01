@@ -38,7 +38,13 @@ bool readLine(char *out, size_t len) {
 
 static void send(JsonDocument &doc) {
   size_t n = serializeJson(doc, out_buf, sizeof(out_buf));
-  if (n == 0) return;
+  if (n == 0) {
+    // No cupo en out_buf: la línea se pierde entera (nunca se recorta a medias,
+    // el cliente vería JSON inválido). Aviso solo por serie, para no mezclar
+    // basura con las notificaciones BLE.
+    Serial.println("# error: linea JSON no cupo en out_buf (768 B)");
+    return;
+  }
   Serial.write(out_buf, n);
   Serial.write('\n');
   // Los clientes BLE reciben el JSON troceado y lo reensamblan por líneas.
@@ -49,6 +55,18 @@ static void addPins(JsonDocument &doc, const Settings &s) {
   doc["dht22_pin"] = s.dht_pin;
   doc["mq_a0_pin"] = s.mq_a0_pin;
   doc["mq_do_pin"] = s.mq_do_pin;
+}
+
+static void addCaps(JsonDocument &doc) {
+  // Derivado de la tabla generada, no de las macros legacy: lo que la tabla
+  // declara es exactamente lo que este binario sabe leer.
+  JsonArray caps = doc["caps"].to<JsonArray>();
+  const uint8_t n = sensors::acceptedCount();
+  for (uint8_t i = 0; i < n; i++) {
+    const char *type = sensors::acceptedType(i);
+    if (type != nullptr) caps.add(type);
+  }
+  doc["max_sensors"] = n;
 }
 
 static void addNetwork(JsonDocument &doc, const Settings &s) {
@@ -78,15 +96,43 @@ void buildSample(JsonDocument &doc, const SensorSample &m, uint32_t seq,
     doc["t"] = nullptr;
     doc["h"] = nullptr;
   }
-  doc["mq_a0"] = m.mq_raw;
-  doc["mq_do"] = m.mq_do;
-  doc["mq_mv"] = m.mq_mv;
-  if (isnan(m.mq_rs)) {
-    doc["mq_rs"] = nullptr;
+  if (m.has_gas) {
+    doc["mq_a0"] = m.mq_raw;
+    // Sin DO cableado no hay comparador que leer: `null`, nunca un 0 falso.
+    if (m.mq_do_valid) {
+      doc["mq_do"] = m.mq_do;
+    } else {
+      doc["mq_do"] = nullptr;
+    }
+    doc["mq_mv"] = m.mq_mv;
+    if (isnan(m.mq_rs)) {
+      doc["mq_rs"] = nullptr;
+    } else {
+      doc["mq_rs"] = (uint32_t)m.mq_rs;
+    }
   } else {
-    doc["mq_rs"] = (uint32_t)m.mq_rs;
+    doc["mq_a0"] = nullptr;
+    doc["mq_do"] = nullptr;
+    doc["mq_mv"] = nullptr;
+    doc["mq_rs"] = nullptr;
   }
-  doc["dht_ok"] = m.dht_ok;
+  if (m.has_climate) {
+    doc["dht_ok"] = m.dht_ok;
+  } else {
+    // Sin canal de clima no hubo lectura: ni éxito ni fallo inventados.
+    doc["dht_ok"] = nullptr;
+  }
+
+  // Aditivo v0.3: un objeto por sensor declarado, indexado por su tipo. Los
+  // campos legacy de arriba se mantienen intactos (contrato de la API y web).
+  JsonObject list = doc["sensors"].to<JsonObject>();
+  for (uint8_t i = 0; i < m.count; i++) {
+    const SensorReading &r = m.readings[i];
+    if (r.type == nullptr) continue;
+    JsonObject o = list[r.type].to<JsonObject>();
+    sensors::writeJson(r, o);
+  }
+
   doc["seq"] = seq;
   doc["up"] = uptime_s;
 }
@@ -99,6 +145,7 @@ void sendBoot(const Settings &s) {
   doc["rl_ohm"] = s.rl_ohm;
   doc["vcc_mv"] = s.vcc_mv;
   addPins(doc, s);
+  addCaps(doc);
   addNetwork(doc, s);
   send(doc);
 }
@@ -119,6 +166,7 @@ void sendStatus(const Settings &s, uint32_t seq, uint32_t uptime_s) {
   doc["rl_ohm"] = s.rl_ohm;
   doc["vcc_mv"] = s.vcc_mv;
   addPins(doc, s);
+  addCaps(doc);
   addNetwork(doc, s);
   doc["seq"] = seq;
   doc["up"] = uptime_s;

@@ -1,10 +1,14 @@
 /*
  * SensorNode RS — firmware de la unidad sensorial (ESP32)
  *
- * Hardware:
- *   DHT22  DATA -> GPIO4   (3V3, pull-up 4.7 kΩ obligatorio)
- *   MQ  A0      -> GPIO34  (ADC1_CH6, solo entrada)
- *   MQ  DO      -> GPIO25
+ * Hardware: lo declara GEN_SENSOR_TABLE en generated_config.h (la app lo
+ * reescribe desde Configuración -> Firmware). Un canal por sensor, hasta
+ * GEN_MAX_SENSORS (8). Los pines del primer clima y del primer gas se pueden
+ * cambiar en caliente con el comando `config`; los tipos exigen recompilar.
+ *   Ejemplo de cableado (dht22 + mq2):
+ *     DHT22  DATA -> GPIO4   (3V3, pull-up 4.7 kΩ obligatorio)
+ *     MQ  A0      -> GPIO34  (ADC1_CH6, solo entrada)
+ *     MQ  DO      -> GPIO25
  *
  * Enlaces:
  *   - USB serie 115200 8N1, una línea JSON por mensaje.
@@ -25,6 +29,7 @@
 static Settings cfg;
 static uint32_t seq = 0;
 static uint32_t last_sample_ms = 0;
+static bool sweeping = false;  // hay una vuelta de muestreo en curso
 
 static uint32_t uptimeSecs() { return millis() / 1000UL; }
 
@@ -139,14 +144,6 @@ static void handleCommand(char *line) {
   }
 }
 
-static void sampleOnce() {
-  SensorSample m = sensors::read(cfg);
-  uint32_t s = ++seq;
-  uint32_t up = uptimeSecs();
-  protocol::sendSample(m, s, up);        // serie + BLE
-  net::enqueueSample(m, s, up, cfg);     // Wi-Fi -> API (tarea aparte)
-}
-
 void setup() {
   Serial.begin(115200);
 
@@ -177,8 +174,24 @@ void loop() {
     handleCommand(line);
   }
 
-  if (cfg.streaming && (uint32_t)(millis() - last_sample_ms) >= cfg.interval_ms) {
+  // Muestreo no bloqueante: la vuelta la avanza sensors::poll() un canal por
+  // iteración, así los comandos y las notificaciones BLE se atienden entre
+  // medias (el porqué está en sensors.cpp). La línea JSON sale al terminar.
+  if (cfg.streaming && !sweeping &&
+      (uint32_t)(millis() - last_sample_ms) >= cfg.interval_ms) {
     last_sample_ms = millis();
-    sampleOnce();
+    sweeping = true;
+  }
+  if (sweeping) {
+    SensorSample m;
+    if (sensors::poll(cfg, m)) {
+      sweeping = false;
+      if (cfg.streaming) {  // un `stop` a media vuelta descarta la muestra
+        const uint32_t s = ++seq;
+        const uint32_t up = uptimeSecs();
+        protocol::sendSample(m, s, up);     // serie + BLE
+        net::enqueueSample(m, s, up, cfg);  // Wi-Fi -> API (tarea aparte)
+      }
+    }
   }
 }

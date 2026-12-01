@@ -10,14 +10,31 @@ static const char *NS = "sensornode";
 const char *validate(const Settings &s) {
   if (s.interval_ms < MIN_INTERVAL_MS || s.interval_ms > MAX_INTERVAL_MS)
     return "interval_ms_out_of_range";
+  // Solo se validan los pines de los canales que el binario conecta de verdad.
+  // Un canal deshabilitado, o una fila sin pin, vale GEN_PIN_NONE (0xFF): es
+  // «no cableado», no un GPIO inválido, y no debe tumbar `wifi`/`ble`.
+#if GEN_CLIMATE_ENABLED && GEN_CLIMATE_PIN != GEN_PIN_NONE
   if (s.dht_pin > 39)
     return "dht_pin_invalid";
+#endif
+#if GEN_GAS_ENABLED && GEN_GAS_A0 != GEN_PIN_NONE
   if (!adcPinOk(s.mq_a0_pin))
     return "mq_a0_pin_not_adc1";
-  if (s.mq_do_pin > 39 || s.mq_do_pin == s.mq_a0_pin || s.mq_do_pin == s.dht_pin)
+#endif
+#if GEN_GAS_ENABLED && GEN_GAS_DO != GEN_PIN_NONE
+  if (s.mq_do_pin > 39 || s.mq_do_pin == s.mq_a0_pin)
     return "mq_do_pin_invalid";
+#endif
+#if GEN_CLIMATE_ENABLED && GEN_CLIMATE_PIN != GEN_PIN_NONE && \
+    GEN_GAS_ENABLED && GEN_GAS_A0 != GEN_PIN_NONE
   if (s.dht_pin == s.mq_a0_pin)
     return "pins_overlap";
+#endif
+#if GEN_CLIMATE_ENABLED && GEN_CLIMATE_PIN != GEN_PIN_NONE && \
+    GEN_GAS_ENABLED && GEN_GAS_DO != GEN_PIN_NONE
+  if (s.mq_do_pin == s.dht_pin)
+    return "mq_do_pin_invalid";
+#endif
   // Valores fuera de rango no son un error permanente: se acotan y se avisa
   // aguas arriba, pero nunca se guardan valores absurdos.
   if (s.rl_ohm < 100 || s.rl_ohm > 1000000)
