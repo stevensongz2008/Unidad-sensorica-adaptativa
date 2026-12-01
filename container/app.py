@@ -139,17 +139,42 @@ def pick(item: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def has_sensor_data(sensors: Any) -> bool:
+    """True si el objeto aditivo `sensors` trae al menos una lectura no nula.
+
+    Tolera valores anidados (`{"bmp280": {"t": 23.9, "p": null}}`): un subobjeto
+    vacío o con todo en `null` no cuenta como dato. `0` y `false` sí cuentan
+    (un PIR en reposo o un LDR a cero son lecturas reales).
+    """
+    if not isinstance(sensors, dict):
+        return False
+    for value in sensors.values():
+        if isinstance(value, dict):
+            if any(inner is not None for inner in value.values()):
+                return True
+        elif value is not None:
+            return True
+    return False
+
+
 def normalize(item: dict[str, Any]) -> dict[str, Any] | None:
     temp = as_float(pick(item, "temp", "t", "temperature"))
     hum = as_float(pick(item, "hum", "h", "humidity"))
     gas = as_float(pick(item, "gas", "mq_a0", "mqA0", "adc", "gas_raw"))
-    if temp is None and hum is None and gas is None:
+    # El objeto `sensors` (bmp280, ldr, soil, pir…) solo sirve de señal de
+    # validez: el esquema es fijo y no tiene migraciones, así que NO se
+    # persiste nada de él. La fila se guarda con temp/hum/gas en NULL y el
+    # dato específico del sensor se pierde a propósito (ver
+    # docs/diseno-multisensor.md §5). Un `sensors` malformado se ignora.
+    if temp is None and hum is None and gas is None and not has_sensor_data(item.get("sensors")):
         return None
 
     ts = as_ms(pick(item, "ts", "epoch", "timestamp", "time", "created_at")) or now_ms()
     mq_do = as_int(pick(item, "mq_do", "mqDo", "do", "digital"))
     dht_ok = item.get("dht_ok", item.get("dhtOk"))
-    if dht_ok is None:
+    if dht_ok is None and (temp is not None or hum is not None):
+        # Sin `dht_ok` declarado, un clima con datos cuenta como lectura buena.
+        # Si no hay datos de clima no se inventa ni éxito ni fallo: NULL.
         dht_ok = temp is not None and hum is not None
 
     return {
@@ -164,7 +189,7 @@ def normalize(item: dict[str, Any]) -> dict[str, Any] | None:
         "mq_do": mq_do,
         "mq_mv": as_int(pick(item, "mq_mv", "mv")),
         "mq_rs": as_float(pick(item, "mq_rs", "rs")),
-        "dht_ok": 1 if dht_ok else 0,
+        "dht_ok": None if dht_ok is None else (1 if dht_ok else 0),
         "uptime": as_int(pick(item, "up", "uptime")),
     }
 
@@ -243,7 +268,10 @@ async def ingest(request: Request) -> JSONResponse:
     if not rows:
         raise HTTPException(
             status_code=400,
-            detail="Ninguna muestra válida: se requiere temp/t, hum/h o gas/mq_a0",
+            detail=(
+                "Ninguna muestra válida: se requiere temp/t, hum/h, gas/mq_a0 "
+                "o algún valor en sensors"
+            ),
         )
 
     stored = insert_rows(rows)
