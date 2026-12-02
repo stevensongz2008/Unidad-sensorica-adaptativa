@@ -94,7 +94,25 @@ Requisitos en Linux (Arch/CachyOS): `rust`, `pkgconf`, `libudev`, `dbus` y las
 librerías de X11/Wayland habituales. En Debian/Ubuntu:
 `pkg-config libudev-dev libdbus-1-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev`.
 
-### Acceso al puerto serie
+### Windows 11
+
+La app es un `.exe` **portable**, sin instalador. Para compilarla necesitas Rust con la
+toolchain MSVC (`rustup`, `stable-x86_64-pc-windows-msvc`) y **Visual Studio Build Tools**
+con la carga «Desarrollo para el escritorio con C++» (MSVC + Windows SDK); no hacen falta
+librerías extra. El binario queda en `target\release\sensornode-rs.exe`.
+
+Rutas propias de Windows: la configuración vive en
+`%APPDATA%\sensornode-rs\config.json` (puede contener la contraseña Wi-Fi en texto plano,
+sin ACL `0600`) y el CSV en la carpeta Documentos del perfil (puede estar redirigida a
+OneDrive). Los puertos serie aparecen como `COM3`, `COM4`… y no requieren grupos ni
+`sudo`; sí necesitan el driver CH340/CP210x de la placa. La card **Firmware** exige
+`arduino-cli` en el `PATH` y que la app se ejecute desde la raíz del repositorio (un
+`.exe` descargado no incluye `firmware/`).
+
+Guía paso a paso, con WSL2, Docker/Podman, firewall, `COM`, BLE, `arduino-cli` y
+solución de problemas: [`docs/instalacion-windows-11.md`](docs/instalacion-windows-11.md).
+
+### Acceso al puerto serie (Linux)
 
 Para leer `/dev/ttyUSB0` sin `sudo`, el usuario debe pertenecer al grupo `uucp`
 (Arch) o `dialout` (Debian/Ubuntu):
@@ -112,7 +130,13 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 El workflow `.github/workflows/release.yml` compila en los tres sistemas y adjunta
-`.tar.gz` / `.zip` con su `sha256` a la release de GitHub.
+`.tar.gz` / `.zip` con su `sha256` a la release de GitHub. El paquete de Windows es
+`sensornode-rs-v<versión>-x86_64-pc-windows-msvc.zip` (exe + README + protocolo).
+
+> **Hoy no hay ninguna release publicada**: el último tag es `v0.1.0` y no tiene
+> artefactos; el código está en 0.2.0. Hasta que se cree un tag nuevo, la app en Windows
+> se compila desde el código (ver
+> [`docs/instalacion-windows-11.md`](docs/instalacion-windows-11.md)).
 
 ---
 
@@ -126,7 +150,8 @@ multi-arquitectura (amd64/arm64):
 - Endpoints: `GET /health`, `POST /api/readings`, `GET /api/readings`,
   `GET /api/stats`.
 - Persistencia en volumen `sensornode-data`; puerto **8080**.
-- Windows 10/11 y Linux: `compose.yaml`, `run.sh` (Linux) y `run.ps1` (Windows).
+- Windows 11 y Linux: `compose.yaml`, `run.sh` (Linux) y `run.ps1` (Windows; detecta
+  Podman o Docker y reconstruye la imagen).
 - En la Raspberry Pi 4 se opera con Podman (rootful) y la unidad
   [`container/systemd/container-sensornode-web.service`](container/systemd/container-sensornode-web.service),
   habilitada con systemd para arrancar en el boot.
@@ -136,14 +161,29 @@ multi-arquitectura (amd64/arm64):
 cd container
 ./run.sh                 # Linux (Podman o Docker)
 ./run.sh --tunnel        # servidor + URL pública temporal de Cloudflare
-# Windows PowerShell:
-# .\run.ps1
-# o: docker compose up -d --build / podman compose up -d --build
 ```
+
+En Windows 11, con WSL2 y Docker Desktop (o Podman Desktop) ya iniciados, desde
+PowerShell en `container\`:
+
+```powershell
+.\run.ps1                                  # construye y arranca; abre el navegador
+# si la política de ejecución bloquea el script:
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+# alternativa con Compose:
+docker compose up -d --build
+curl.exe http://localhost:8080/health
+```
+
+`.\run.ps1` no acepta `--tunnel`; en Windows el túnel se lanza a mano con
+`host.docker.internal` (§ guía). Para acceder desde el ESP32 u otro equipo hay que
+permitir TCP 8080 en el firewall y usar la IP de la LAN del PC, no `localhost`.
 
 Abrir `http://localhost:8080` (o `http://192.168.1.174:8080` en la LAN). La web
 detecta la API local y empieza a leer. Detalle de variables, volumen, despliegue en
-la Pi y seguridad en [`container/README.md`](container/README.md).
+la Pi y seguridad en [`container/README.md`](container/README.md). Instalación completa
+en Windows, con firewall, rutas de datos y túnel:
+[`docs/instalacion-windows-11.md`](docs/instalacion-windows-11.md).
 
 ### URL pública gratis con Cloudflare Tunnel
 

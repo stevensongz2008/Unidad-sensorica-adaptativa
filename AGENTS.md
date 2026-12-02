@@ -19,7 +19,7 @@ están en español; mantén ese idioma en docs, mensajes y commits.
 ## Comandos
 
 ```bash
-cargo test -p sensornode-rs                    # 14 tests, solo la app
+cargo test -p sensornode-rs                    # 49 tests, solo la app
 cargo test -p sensornode-rs config_antigua     # filtrar por nombre
 cargo build --release -p sensornode-rs         # binario en target/release/
 cargo run --release -p sensornode-rs

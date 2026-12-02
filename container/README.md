@@ -28,21 +28,59 @@ podman compose up -d --build     # si tienes podman-compose
 docker compose up -d --build     # Docker + Compose v2
 ```
 
-### Windows 10/11
+### Windows 11
 
-1. Instala **Podman Desktop** (con WSL2) o **Docker Desktop**.
-2. Abre PowerShell en `container\`:
+Requisitos: Windows 11 de 64 bits, virtualización activada y **WSL2**.
+
+1. Activa WSL2 en PowerShell como administrador y reinicia:
+   ```powershell
+   wsl --install
+   wsl --update
+   wsl --status
+   ```
+2. Instala el motor:
+   - **Docker Desktop** con backend WSL2 (<https://www.docker.com/products/docker-desktop/>), o
+   - **Podman Desktop** (<https://podman-desktop.io/>) con `podman machine init` y
+     `podman machine start` si la VM no arranca sola.
+3. Abre PowerShell en `container\` y ejecuta:
    ```powershell
    .\run.ps1
    ```
-   o:
+   Si la política de ejecución bloquea el script:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\run.ps1
+   ```
+   Alternativa con Compose v2:
    ```powershell
    docker compose up -d --build
    ```
-3. Abre <http://localhost:8080>.
+4. Verifica y abre el dashboard:
+   ```powershell
+   curl.exe -s http://localhost:8080/health
+   Start-Process http://localhost:8080
+   ```
 
-En Windows los volúmenes con nombre viven dentro del motor (WSL2/Hyper-V); no hay
-rutas de host que configurar.
+Para que el ESP32 publique desde la LAN, permite TCP 8080 en el firewall (PowerShell
+como administrador) y usa la IPv4 del PC, no `localhost`:
+
+```powershell
+New-NetFirewallRule -DisplayName "SensorNode RS (TCP 8080)" `
+  -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow -Profile Private
+Get-NetIPAddress -AddressFamily IPv4 |
+  Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+  Select-Object InterfaceAlias, IPAddress
+```
+
+Si la red aparece como `Public` en `Get-NetConnectionProfile`, cámbiala a privada o la
+regla no aplicará.
+
+En Windows los volúmenes con nombre viven dentro de la VM del motor (WSL2), no en una
+carpeta del host. Para copiar la base usa `docker cp` con el contenedor detenido
+(§ Datos y respaldo). `run.ps1` no acepta `--tunnel`: el Quick Tunnel se lanza a mano
+con `--url http://host.docker.internal:8080` y sin `--network host`.
+
+Guía detallada (drivers `COM`, BLE, `arduino-cli`, túnel y problemas):
+[`../docs/instalacion-windows-11.md`](../docs/instalacion-windows-11.md).
 
 ## URL pública temporal (Cloudflare Quick Tunnel)
 
